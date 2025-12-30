@@ -9,12 +9,18 @@ class ThumbnailGenerator:
     
     @staticmethod
     def get_ffmpeg_command() -> Optional[str]:
-        """获取系统中的FFmpeg命令路径"""
+        """获取系统中的FFmpeg命令路径，优先使用homebrew版本"""
+        # macOS下优先使用homebrew版本的ffmpeg
+        if platform.system() == 'Darwin':
+            # 优先检查homebrew路径
+            homebrew_ffmpeg = '/opt/homebrew/bin/ffmpeg'
+            if os.path.exists(homebrew_ffmpeg):
+                return homebrew_ffmpeg
+        
         # 常见路径检查
         common_paths = [
             'ffmpeg',  # PATH
             '/usr/local/bin/ffmpeg',
-            '/opt/homebrew/bin/ffmpeg',
             'C:\\ffmpeg\\bin\\ffmpeg.exe',
             'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe'
         ]

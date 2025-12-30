@@ -1,5 +1,6 @@
 import os
 import shutil
+from .file_utils import FileUtils
 
 
 def find_source_root_for_path(cursor, file_path):
@@ -83,7 +84,7 @@ def resolve_copy_conflict(cursor, dest_file_path, file_name, target_library_path
         return new_path, None
 
 
-def copy_single(cursor, conn, old_file_path, video_id, target_library_path):
+def copy_single(cursor, conn, old_file_path, video_id, target_library_path, progress_callback=None):
     """复制单个JavSP文件到目标媒体库，不删除源文件
     
     参数:
@@ -92,6 +93,7 @@ def copy_single(cursor, conn, old_file_path, video_id, target_library_path):
         old_file_path: 源文件路径
         video_id: 视频ID
         target_library_path: 目标媒体库路径
+        progress_callback: 进度回调函数 callback(copied_bytes, total_bytes)
         
     返回:
         dict: 包含操作结果的字典
@@ -131,8 +133,16 @@ def copy_single(cursor, conn, old_file_path, video_id, target_library_path):
         source_root = find_source_root_for_path(cursor, old_file_path)
         rel = compute_javsp_relative_subdir(source_root, video_dir)
         dest_dir = os.path.join(target_library_path, rel) if rel else target_library_path
+        
+        # 确保目标目录路径安全
+        dest_dir = FileUtils.ensure_safe_path(dest_dir)
+        
         if not os.path.exists(dest_dir):
             os.makedirs(dest_dir, exist_ok=True)
+            
+        # 确保目标文件名安全
+        file_name = FileUtils.ensure_safe_path(file_name)
+        
         dest_file_path = os.path.join(dest_dir, file_name)
         
         final_path, existing_dir = resolve_copy_conflict(cursor, dest_file_path, file_name, target_library_path)
@@ -158,7 +168,9 @@ def copy_single(cursor, conn, old_file_path, video_id, target_library_path):
                     new_path = os.path.join(dst_dir, new_name)
                     c += 1
                 dst = new_path
-            shutil.copy2(src, dst)  # 使用copy2保留文件元数据
+            
+            # 使用智能复制处理可能的长路径问题
+            FileUtils.copy_file_smart(src, dst)
 
         def copy_side_dir(src_dir, dst_parent):
             """复制附属目录，如果目标目录已存在则重命名"""
@@ -241,7 +253,10 @@ def copy_single(cursor, conn, old_file_path, video_id, target_library_path):
             }
 
         # 复制主文件
-        shutil.copy2(old_file_path, final_path)
+        success, actual_final_path, error_msg = FileUtils.copy_file_smart(old_file_path, final_path, callback=progress_callback)
+        if not success:
+            return {"ok": False, "error": f"复制文件失败: {error_msg}"}
+        final_path = actual_final_path
         
         # 复制附属文件
         for f in side_files:
