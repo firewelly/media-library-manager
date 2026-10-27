@@ -185,7 +185,7 @@ def mark_favorite(conn, actor_ids):
     changed = 0
     for aid in actor_ids:
         cur.execute(
-            "UPDATE actors SET is_favorite=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            "UPDATE actors SET is_favorite=1, updated_at=datetime('now', 'localtime') WHERE id=?",
             (aid,),
         )
         changed += cur.rowcount
@@ -278,14 +278,14 @@ def upsert_missing_actor(conn, javdb_id, fallback_title, page_info, avatar_data,
     cur.execute(
         "INSERT INTO actors (name, name_traditional, name_common, aliases, profile_url, "
         "avatar_url, avatar_data, movie_count, is_favorite, last_crawled_at, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))",
         (
             name, traditional, common, aliases,
             f"https://javdb.com/actors/{javdb_id}",
             page_info.get("avatar_url") or None,
             avatar_data,
             page_info.get("movie_count"),
-            datetime.now().isoformat(),
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         ),
     )
     if commit:
@@ -325,8 +325,8 @@ def refresh_incomplete_actor(conn, actor, page_info, avatar_data, javdb_id=None,
     if not sets:
         return []
     sets.append("last_crawled_at=?")
-    vals.append(datetime.now().isoformat())
-    sets.append("updated_at=CURRENT_TIMESTAMP")
+    vals.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    sets.append("updated_at=datetime('now', 'localtime')")
     vals.append(actor["id"])
     cur.execute(f"UPDATE actors SET {', '.join(sets)} WHERE id=?", vals)
     conn.commit()

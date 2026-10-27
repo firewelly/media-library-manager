@@ -42,7 +42,7 @@ DISPLAY_COLUMNS = [
     ('duration',           '时长',      80, 'center'),
     ('resolution',         '分辨率',    100, 'center'),
     ('javdb_rating',       '评分',      60, 'center'),
-    ('file_created_time',  '创建时间',  140, 'left'),
+    ('file_created_time',  '创建时间',  160, 'left'),
     ('source_folder',      '所在文件夹', 160, 'left'),
 ]
 
@@ -217,7 +217,8 @@ class VideoTableModel(QAbstractTableModel):
         if not dt:
             return ""
         try:
-            return str(dt)[:19].replace('T', ' ')
+            from pyside_v2.core.formatters import format_datetime
+            return format_datetime(dt, empty="")
         except Exception:
             return str(dt)
 

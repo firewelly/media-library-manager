@@ -67,7 +67,7 @@ def upsert_jav_info(
     }
     if row:
         cur.execute(
-            "UPDATE javdb_info SET javdb_code=?, javdb_title=?, javdb_description=?, javdb_rating=?, javdb_cover_url=?, release_date=?, updated_at=CURRENT_TIMESTAMP WHERE video_id=?",
+            "UPDATE javdb_info SET javdb_code=?, javdb_title=?, javdb_description=?, javdb_rating=?, javdb_cover_url=?, release_date=?, updated_at=datetime('now', 'localtime') WHERE video_id=?",
             (
                 fields['javdb_code'], fields['javdb_title'], fields['javdb_description'],
                 fields['javdb_rating'], fields['javdb_cover_url'], fields['release_date'], video_id

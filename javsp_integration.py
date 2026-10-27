@@ -327,8 +327,8 @@ class JavSPIntegration:
                     cover_image_data BLOB,
                     magnet_links TEXT,
                     preview_images TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                     FOREIGN KEY (video_id) REFERENCES videos (id) ON DELETE CASCADE,
                     UNIQUE(video_id)
                 )
@@ -341,7 +341,7 @@ class JavSPIntegration:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     tag_name TEXT UNIQUE NOT NULL,
                     tag_type TEXT DEFAULT 'general',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
                 )
                 """
             )
@@ -351,7 +351,7 @@ class JavSPIntegration:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     javdb_info_id INTEGER NOT NULL,
                     tag_id INTEGER NOT NULL,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                     FOREIGN KEY (javdb_info_id) REFERENCES javdb_info (id) ON DELETE CASCADE,
                     FOREIGN KEY (tag_id) REFERENCES javdb_tags (id) ON DELETE CASCADE,
                     UNIQUE(javdb_info_id, tag_id)
@@ -364,8 +364,8 @@ class JavSPIntegration:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT UNIQUE NOT NULL,
                     profile_url TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
                 )
                 """
             )
@@ -375,7 +375,7 @@ class JavSPIntegration:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     video_id INTEGER NOT NULL,
                     actor_id INTEGER NOT NULL,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                     FOREIGN KEY (video_id) REFERENCES videos (id) ON DELETE CASCADE,
                     FOREIGN KEY (actor_id) REFERENCES actors (id) ON DELETE CASCADE,
                     UNIQUE(video_id, actor_id)
@@ -425,7 +425,7 @@ class JavSPIntegration:
                 (video_id, javdb_code, javdb_url, javdb_title, release_date, duration,
                  studio, series, rating, score, cover_url, local_cover_path, cover_image_data, magnet_links,
                  updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
                 """,
                 (
                     video_id,
@@ -498,14 +498,14 @@ class JavSPIntegration:
                         # 更新缺失的个人链接
                         if profile_url and not (ar[1] or '').strip():
                             cursor.execute(
-                                "UPDATE actors SET profile_url = ?, updated_at = datetime('now') WHERE id = ?",
+                                "UPDATE actors SET profile_url = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                 (profile_url, actor_id),
                             )
                     else:
                         cursor.execute(
                             """
                             INSERT INTO actors (name, profile_url, created_at, updated_at)
-                            VALUES (?, ?, datetime('now'), datetime('now'))
+                            VALUES (?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                             """,
                             (name, profile_url),
                         )
@@ -516,7 +516,7 @@ class JavSPIntegration:
                         cursor.execute(
                             """
                             INSERT OR IGNORE INTO video_actors (video_id, actor_id, created_at)
-                            VALUES (?, ?, datetime('now'))
+                            VALUES (?, ?, datetime('now', 'localtime'))
                             """,
                             (video_id, actor_id),
                         )

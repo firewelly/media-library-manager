@@ -1091,7 +1091,7 @@ class MainWindow(QMainWindow):
                     stat = os.stat(file_path)
                     fctime = _dt.fromtimestamp(
                         stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime
-                    )
+                    ).strftime("%Y-%m-%d %H:%M:%S")
                 except Exception:
                     fctime = None
                 duration, resolution = self.core.get_video_info(file_path)
@@ -1439,7 +1439,7 @@ class MainWindow(QMainWindow):
         if key == 'favorites':
             conditions.append("v.stars >= 4")           # 高星视为收藏
         elif key == 'recent':
-            conditions.append("v.file_created_time >= datetime('now', '-30 days')")
+            conditions.append("v.file_created_time >= datetime('now', 'localtime', '-30 days')")
         elif key == 'notag':
             conditions.append("(v.tags IS NULL OR v.tags = '' OR v.tags = '<无标签>')")
         elif key.startswith('folder:'):
@@ -1712,7 +1712,7 @@ class MainWindow(QMainWindow):
             tags = self.detail_tags_edit.text().strip()
             desc = self.detail_desc_edit.toPlainText().strip()
             self.core.cursor.execute(
-                "UPDATE videos SET title=?, tags=?, description=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                "UPDATE videos SET title=?, tags=?, description=?, updated_at=datetime('now', 'localtime') WHERE id=?",
                 (title, tags, desc, self._current_video_id)
             )
             self.core.conn.commit()

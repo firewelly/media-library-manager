@@ -120,7 +120,7 @@ class VideoDescriptionUpdater:
             
             cursor.execute("""
                 UPDATE videos 
-                SET description = ?, tags = ?, updated_at = CURRENT_TIMESTAMP 
+                SET description = ?, tags = ?, updated_at = datetime('now', 'localtime') 
                 WHERE id = ?
             """, (new_description, new_tags, video_id))
             

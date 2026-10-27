@@ -477,7 +477,7 @@ class VideoTagger:
             cursor = conn.cursor()
             
             cursor.execute(
-                "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                 (tags, video_id)
             )
             

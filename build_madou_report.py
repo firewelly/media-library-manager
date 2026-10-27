@@ -148,7 +148,7 @@ def apply_db(rows):
                 aid = row["id"]
             else:
                 cur.execute("""INSERT INTO actors (name, name_common, name_traditional, aliases, created_at, updated_at)
-                               VALUES (?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""", (a, a, a, ""))
+                               VALUES (?,?,?,?,datetime('now', 'localtime'),datetime('now', 'localtime'))""", (a, a, a, ""))
                 aid = cur.lastrowid
                 created += 1
             for vid in vids:

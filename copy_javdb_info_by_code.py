@@ -222,7 +222,7 @@ def copy_actor_links(conn: sqlite3.Connection, source_video_id: int, target_vide
         cursor.execute(
             """
             INSERT OR IGNORE INTO video_actors (video_id, actor_id, created_at)
-            VALUES (?, ?, datetime('now'))
+            VALUES (?, ?, datetime('now', 'localtime'))
             """,
             (target_video_id, aid)
         )
@@ -259,7 +259,7 @@ def fill_empty_javdb_info(conn, source_video_id: int, target_video_id: int, dry_
             INSERT INTO javdb_info (
                 video_id, {', '.join(cols)}, created_at, updated_at
             ) VALUES (
-                ?, {', '.join(['?']*len(cols))}, datetime('now'), datetime('now')
+                ?, {', '.join(['?']*len(cols))}, datetime('now', 'localtime'), datetime('now', 'localtime')
             )
             """,
             (target_video_id,) + tuple(sdict.get(c) for c in cols)
@@ -293,7 +293,7 @@ def fill_empty_javdb_info(conn, source_video_id: int, target_video_id: int, dry_
             print(f"  [DRY-RUN] 填充javdb_info空字段到: {tpath or ('视频ID=' + str(target_video_id))} | fields=<{filled}>")
             did_update = True
         else:
-            set_clause = ", ".join([f"{k} = ?" for k in updates.keys()]) + ", updated_at = datetime('now')"
+            set_clause = ", ".join([f"{k} = ?" for k in updates.keys()]) + ", updated_at = datetime('now', 'localtime')"
             params = list(updates.values()) + [target_video_id]
             cursor.execute(f"UPDATE javdb_info SET {set_clause} WHERE video_id = ?", params)
             did_update = True

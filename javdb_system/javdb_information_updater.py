@@ -394,8 +394,8 @@ def update_video_info(
                     cover_image_data BLOB,
                     magnet_links TEXT,
                     preview_images TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                     FOREIGN KEY (video_id) REFERENCES videos (id) ON DELETE CASCADE
                 )
                 """
@@ -406,7 +406,7 @@ def update_video_info(
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     tag_name TEXT UNIQUE NOT NULL,
                     tag_type TEXT DEFAULT 'general',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
                 )
                 """
             )
@@ -416,7 +416,7 @@ def update_video_info(
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     javdb_info_id INTEGER NOT NULL,
                     tag_id INTEGER NOT NULL,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                     FOREIGN KEY (javdb_info_id) REFERENCES javdb_info (id) ON DELETE CASCADE,
                     FOREIGN KEY (tag_id) REFERENCES javdb_tags (id) ON DELETE CASCADE,
                     UNIQUE(javdb_info_id, tag_id)
@@ -455,7 +455,7 @@ def update_video_info(
                         rating, score, cover_url, local_cover_path, cover_image_data, magnet_links,
                         created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                     """,
                     (
                         video_id,
@@ -492,7 +492,7 @@ def update_video_info(
                         local_cover_path = COALESCE(?, local_cover_path),
                         cover_image_data = COALESCE(?, cover_image_data),
                         magnet_links = COALESCE(?, magnet_links),
-                        updated_at = datetime('now')
+                        updated_at = datetime('now', 'localtime')
                     WHERE video_id = ?
                     """,
                     (
@@ -565,7 +565,7 @@ def update_video_info(
                         if row:
                             actor_id = row[0]
                             # 如名称为空或不同，可适度更新名称（不强制覆盖已有非空）
-                            cursor.execute("UPDATE actors SET updated_at = datetime('now') WHERE id = ?", (actor_id,))
+                            cursor.execute("UPDATE actors SET updated_at = datetime('now', 'localtime') WHERE id = ?", (actor_id,))
                         else:
                             # 尝试按名称匹配已存在记录
                             cursor.execute("SELECT id, profile_url FROM actors WHERE name = ?", (actor_name,))
@@ -576,7 +576,7 @@ def update_video_info(
                                 existing_profile = row[1] or ''
                                 if actor_link and (not existing_profile.strip()):
                                     cursor.execute(
-                                        "UPDATE actors SET profile_url = ?, updated_at = datetime('now') WHERE id = ?",
+                                        "UPDATE actors SET profile_url = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                         (actor_link, actor_id)
                                     )
                             else:
@@ -584,7 +584,7 @@ def update_video_info(
                                 cursor.execute(
                                     """
                                     INSERT INTO actors (name, profile_url, created_at, updated_at)
-                                    VALUES (?, ?, datetime('now'), datetime('now'))
+                                    VALUES (?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                                     """,
                                     (actor_name, actor_link)
                                 )
@@ -595,7 +595,7 @@ def update_video_info(
                             cursor.execute(
                                 """
                                 INSERT OR IGNORE INTO video_actors (video_id, actor_id, created_at)
-                                VALUES (?, ?, datetime('now'))
+                                VALUES (?, ?, datetime('now', 'localtime'))
                                 """,
                                 (video_id, actor_id)
                             )

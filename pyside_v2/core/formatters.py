@@ -74,7 +74,31 @@ def format_file_size(size, empty="—"):
 
 
 def format_datetime(dt, empty="—"):
-    """日期时间显示：截断到秒，T 替换为空格。"""
+    """日期时间显示：统一为 'YYYY-MM-DD HH:MM:SS'。
+
+    库内规范时间字段为该格式的本地文本；同时兼容历史遗留的
+    整数 unix 时间戳、ISO 'T' 文本与 datetime 对象。
+    """
     if not dt:
         return empty
-    return str(dt)[:19].replace("T", " ")
+    from datetime import datetime as _dt
+
+    try:
+        if isinstance(dt, int):
+            return _dt.fromtimestamp(dt).strftime("%Y-%m-%d %H:%M:%S")
+        if isinstance(dt, str):
+            text = dt.strip().replace("T", " ").split(".")[0]
+            # 去掉时区后缀(历史 ISO 值可能带 +08:00 / Z)
+            if "+" in text[10:]:
+                text = text[:10] + text[10:].split("+")[0]
+            if text.endswith("Z"):
+                text = text[:-1]
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    return _dt.strptime(text, fmt).strftime("%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    continue
+            return text[:19]
+        return _dt.fromtimestamp(dt.timestamp()).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(dt)[:19].replace("T", " ")

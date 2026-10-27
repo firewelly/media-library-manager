@@ -179,7 +179,7 @@ def update_video_descriptions(csv_file, db_file, preview_mode=True, recalculate_
                         update_values.append(new_md5)
                     
                     if update_fields:
-                        update_fields.append("updated_at = CURRENT_TIMESTAMP")
+                        update_fields.append("updated_at = datetime('now', 'localtime')")
                         sql = f"UPDATE videos SET {', '.join(update_fields)} WHERE id = ?"
                         update_values.append(video_id)
                         

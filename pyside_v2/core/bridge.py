@@ -80,7 +80,7 @@ class MediaLibraryCore:
             'device': {'width': 120, 'position': 6, 'text': '设备'},
             'duration': {'width': 120, 'position': 7, 'text': '时长'},
             'resolution': {'width': 150, 'position': 8, 'text': '分辨率'},
-            'file_created_time': {'width': 120, 'position': 9, 'text': '创建时间'},
+            'file_created_time': {'width': 150, 'position': 9, 'text': '创建时间'},
             'top_folder': {'width': 120, 'position': 10, 'text': '顶层文件夹'},
             'full_path': {'width': 200, 'position': 11, 'text': '完整路径'},
             'year': {'width': 60, 'position': 12, 'text': '年份'},
@@ -267,7 +267,7 @@ class MediaLibraryCore:
         try:
             self.cursor.execute("""
                 UPDATE actors
-                SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP
+                SET is_favorite = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (1 if is_favorite else 0, actor_id))
             self.conn.commit()
@@ -809,7 +809,7 @@ class MediaLibraryCore:
             if os.path.exists(file_path):
                 try:
                     stat = os.stat(file_path)
-                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime)
+                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S")
                 except:
                     pass
 
@@ -1102,7 +1102,7 @@ class MediaLibraryCore:
             video_id, existing_tags = res
 
             if result.get('no_tag'):
-                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", ('<无标签>', video_id))
+                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", ('<无标签>', video_id))
                 self.conn.commit()
                 return True, "标记为<无标签>"
 
@@ -1116,7 +1116,7 @@ class MediaLibraryCore:
 
             final_tags = ", ".join(sorted(all_tags))
 
-            self.cursor.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (final_tags, video_id))
+            self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (final_tags, video_id))
             self.conn.commit()
 
             retry_mark = " (30帧重试成功)" if result.get('retry_used') else ""
@@ -1527,7 +1527,7 @@ class MediaLibraryCore:
                     stat = os.stat(file_path)
                     file_created_time = datetime.fromtimestamp(
                         stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime
-                    )
+                    ).strftime("%Y-%m-%d %H:%M:%S")
                 except Exception:
                     pass
             source_folder = os.path.dirname(file_path)
@@ -1598,7 +1598,7 @@ class MediaLibraryCore:
         self.cursor.execute(
             "INSERT OR IGNORE INTO folders "
             "(folder_path, folder_type, is_active, device_name, created_at) "
-            "VALUES (?, ?, 1, ?, CURRENT_TIMESTAMP)",
+            "VALUES (?, ?, 1, ?, datetime('now', 'localtime'))",
             (folder_path, folder_type, device_name)
         )
         self.conn.commit()
@@ -1642,7 +1642,7 @@ class MediaLibraryCore:
         """新增标签。"""
         self.cursor.execute(
             "INSERT OR IGNORE INTO tags (tag_name, created_at) "
-            "VALUES (?, CURRENT_TIMESTAMP)",
+            "VALUES (?, datetime('now', 'localtime'))",
             (name,)
         )
         self.conn.commit()

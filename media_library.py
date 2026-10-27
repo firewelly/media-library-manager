@@ -354,7 +354,7 @@ class MediaLibrary:
             'device': {'width': 120, 'position': 6, 'text': '设备'},
             'duration': {'width': 120, 'position': 7, 'text': '时长'},
             'resolution': {'width': 150, 'position': 8, 'text': '分辨率'},
-            'file_created_time': {'width': 120, 'position': 9, 'text': '创建时间'},
+            'file_created_time': {'width': 150, 'position': 9, 'text': '创建时间'},
             'top_folder': {'width': 120, 'position': 10, 'text': '顶层文件夹'},
             'full_path': {'width': 200, 'position': 11, 'text': '完整路径'},
             'year': {'width': 60, 'position': 12, 'text': '年份'},
@@ -909,8 +909,8 @@ class MediaLibrary:
                 thumbnail_path TEXT,
                 duration INTEGER,
                 resolution TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
             )
         ''')
         
@@ -920,7 +920,7 @@ class MediaLibrary:
                 folder_path TEXT UNIQUE NOT NULL,
                 folder_type TEXT DEFAULT 'local',
                 is_active BOOLEAN DEFAULT 1,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
             )
         ''')
         
@@ -929,7 +929,7 @@ class MediaLibrary:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tag_name TEXT UNIQUE NOT NULL,
                 tag_color TEXT DEFAULT '#007AFF',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
             )
         ''')
         
@@ -1787,7 +1787,7 @@ class MediaLibrary:
             if os.path.exists(file_path):
                 try:
                     stat = os.stat(file_path)
-                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime)
+                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S")
                 except:
                     pass
             
@@ -2012,7 +2012,7 @@ class MediaLibrary:
             if os.path.exists(file_path):
                 try:
                     stat = os.stat(file_path)
-                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime)
+                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S")
                 except:
                     pass
             
@@ -2695,7 +2695,7 @@ class MediaLibrary:
                 # 保存到数据库
                 video_id = self.current_video[0]
                 self.cursor.execute(
-                    "UPDATE videos SET thumbnail_data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET thumbnail_data = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (thumbnail_data, video_id)
                 )
                 self.conn.commit()
@@ -3168,19 +3168,21 @@ class MediaLibrary:
                 # 格式化分辨率显示
                 resolution_display = resolution if resolution else ""
                 
-                # 格式化文件创建时间显示
+                # 格式化文件创建时间显示(库内规范: 'YYYY-MM-DD HH:MM:SS' 本地文本;
+                # 兼容历史遗留的整数时间戳与 ISO 文本)
                 file_created_display = ""
                 if file_created_time:
                     try:
-                        if isinstance(file_created_time, str):
-                            # 如果是字符串，尝试解析
-                            dt = datetime.fromisoformat(file_created_time.replace('Z', '+00:00'))
+                        if isinstance(file_created_time, int):
+                            dt = datetime.fromtimestamp(file_created_time)
+                        elif isinstance(file_created_time, str):
+                            dt = datetime.fromisoformat(
+                                file_created_time.replace('Z', '+00:00'))
                         else:
-                            # 如果是datetime对象
                             dt = file_created_time
-                        file_created_display = dt.strftime("%Y-%m-%d")
-                    except:
-                        file_created_display = str(file_created_time)[:10] if file_created_time else ""
+                        file_created_display = dt.strftime("%Y-%m-%d %H:%M:%S")
+                    except Exception:
+                        file_created_display = str(file_created_time)[:19] if file_created_time else ""
                 
                 # 格式化来源文件夹显示
                 top_folder_display = ""
@@ -3487,7 +3489,7 @@ class MediaLibrary:
             # 更新数据库中的星级
             try:
                 self.cursor.execute(
-                    "UPDATE videos SET stars = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET stars = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (clicked_star, video_id)
                 )
                 self.conn.commit()
@@ -3510,7 +3512,7 @@ class MediaLibrary:
         try:
             video_id = self.current_video[0]
             self.cursor.execute(
-                "UPDATE videos SET stars = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                "UPDATE videos SET stars = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                 (rating, video_id)
             )
             self.conn.commit()
@@ -3942,7 +3944,7 @@ class MediaLibrary:
                     pass
             
             self.cursor.execute(
-                "UPDATE videos SET title = ?, description = ?, tags = ?, year = ?, genre = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                "UPDATE videos SET title = ?, description = ?, tags = ?, year = ?, genre = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                 (title, description, tags, year_value, genre, video_id)
             )
             self.conn.commit()
@@ -3964,7 +3966,7 @@ class MediaLibrary:
             try:
                 video_id = self.current_video[0]
                 self.cursor.execute(
-                    "UPDATE videos SET stars = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET stars = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (stars, video_id)
                 )
                 self.conn.commit()
@@ -4162,7 +4164,7 @@ class MediaLibrary:
             update_values.append(thumbnail_data)
         if update_fields:
             update_values.append(video_id)
-            sql = f"UPDATE videos SET {', '.join(update_fields)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+            sql = f"UPDATE videos SET {', '.join(update_fields)}, updated_at = datetime('now', 'localtime') WHERE id = ?"
             self.cursor.execute(sql, update_values)
 
         # 更新/插入 javdb_info
@@ -4192,7 +4194,7 @@ class MediaLibrary:
                     rating = COALESCE(NULLIF(?, ''), rating),
                     score = COALESCE(?, score),
                     cover_image_data = COALESCE(?, cover_image_data),
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = datetime('now', 'localtime')
                     WHERE video_id = ?
                     """,
                     (javdb_code or '', javdb_title or '', release_date or '', studio or '', rating_text or '', score, cover_image_data, video_id)
@@ -4202,7 +4204,7 @@ class MediaLibrary:
                     """
                     INSERT INTO javdb_info 
                     (video_id, javdb_code, javdb_title, release_date, studio, rating, score, cover_image_data, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                     """,
                     (video_id, javdb_code, javdb_title, release_date, studio, rating_text, score, cover_image_data)
                 )
@@ -5137,7 +5139,7 @@ class MediaLibrary:
                                 stat = os.stat(file_path)
                                 file_created_time = datetime.fromtimestamp(
                                     stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime
-                                )
+                                ).strftime("%Y-%m-%d %H:%M:%S")
                             except Exception as e:
                                 print(f"无法获取文件创建时间 {file_path}: {str(e)}")
                             
@@ -5259,7 +5261,7 @@ class MediaLibrary:
                     file_created_time = None
                     try:
                         stat = os.stat(file_path)
-                        file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime)
+                        file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S")
                     except:
                         pass
                     
@@ -5298,7 +5300,7 @@ class MediaLibrary:
                         update_values.append(source_folder)
                     
                     # 更新修改时间
-                    update_fields.append("updated_at = CURRENT_TIMESTAMP")
+                    update_fields.append("updated_at = datetime('now', 'localtime')")
                     
                     if update_fields:
                         update_values.append(video_id)
@@ -5472,7 +5474,7 @@ class MediaLibrary:
                                         file_size = file_stats.st_size
                                         file_created_time = datetime.fromtimestamp(
                                             file_stats.st_birthtime if hasattr(file_stats, 'st_birthtime') else file_stats.st_ctime
-                                        )
+                                        ).strftime("%Y-%m-%d %H:%M:%S")
                                         
                                         # 计算MD5
                                         md5_hash = self.calculate_md5_hash(file_path)
@@ -5513,7 +5515,8 @@ class MediaLibrary:
                                             file_path, file, file_size, md5_hash, title,
                                             stars, tags, is_nas_online, duration, resolution,
                                             file_created_time, os.path.dirname(file_path),
-                                            datetime.now(), datetime.now()
+                                            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                            datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                                         ))
                                         
                                     except Exception as e:
@@ -5970,7 +5973,7 @@ class MediaLibrary:
                                     
                                 # 保存到数据库
                                 self.cursor.execute(
-                                    "UPDATE videos SET thumbnail_data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    "UPDATE videos SET thumbnail_data = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                     (thumbnail_data, video_id)
                                 )
                                 self.conn.commit()
@@ -8575,7 +8578,7 @@ class MediaLibrary:
                         file_created_time = None
                         try:
                             stat = os.stat(file_path)
-                            file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime)
+                            file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S")
                         except:
                             pass
                         
@@ -8591,7 +8594,7 @@ class MediaLibrary:
                             duration,
                             resolution,
                             file_created_time,
-                            datetime.now()
+                            datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         ))
                         
                         new_files_count += 1
@@ -8772,7 +8775,7 @@ class MediaLibrary:
                                 # 更新数据库
                                 final_tags = ', '.join(sorted(all_tags))
                                 self.cursor.execute(
-                                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                     (final_tags, video_id)
                                 )
                                 self.conn.commit()
@@ -8875,7 +8878,7 @@ class MediaLibrary:
 
                                 final_tags = ', '.join(sorted(all_tags))
                                 self.cursor.execute(
-                                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                     (final_tags, video_id)
                                 )
                                 self.conn.commit()
@@ -9100,7 +9103,7 @@ class MediaLibrary:
                             generated_tags = analysis_result.get('generated_tags', [])
                             
                             if analysis_result.get('no_tag'):
-                                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", ('<无标签>', video_id))
+                                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", ('<无标签>', video_id))
                                 self.conn.commit()
                                 print(f"标记为<无标签>: {current_file}")
                                 processed += 1
@@ -9113,7 +9116,7 @@ class MediaLibrary:
                                 all_tags = javdb_tag_set.union(new_tags)
 
                                 tags_str = ', '.join(sorted(all_tags))
-                                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (tags_str, video_id))
+                                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (tags_str, video_id))
                                 self.conn.commit()
 
                                 print(f"已更新标签: {current_file} - {', '.join(generated_tags)}")
@@ -9182,7 +9185,7 @@ class MediaLibrary:
                     UPDATE javdb_info SET 
                     javdb_code = ?, javdb_url = ?, javdb_title = ?, release_date = ?, duration = ?,
                     studio = ?, score = ?, cover_url = ?, local_cover_path = ?, cover_image_data = ?,
-                    magnet_links = ?, updated_at = datetime('now')
+                    magnet_links = ?, updated_at = datetime('now', 'localtime')
                     WHERE video_id = ?
                 """, (
                     javdb_info.get('video_id', ''),
@@ -9209,7 +9212,7 @@ class MediaLibrary:
                     INSERT INTO javdb_info 
                     (video_id, javdb_code, javdb_url, javdb_title, release_date, duration, 
                      studio, score, cover_url, local_cover_path, cover_image_data, magnet_links, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                 """, (
                     video_id,
                     javdb_info.get('video_id', ''),
@@ -11001,7 +11004,7 @@ class MediaLibrary:
             
             # 更新videos表
             if video_update_fields:
-                video_update_fields.append("updated_at = CURRENT_TIMESTAMP")
+                video_update_fields.append("updated_at = datetime('now', 'localtime')")
                 video_update_values.append(video_id)
                 sql = f"UPDATE videos SET {', '.join(video_update_fields)} WHERE id = ?"
                 self.cursor.execute(sql, video_update_values)
@@ -11046,7 +11049,7 @@ class MediaLibrary:
                         rating = COALESCE(NULLIF(?, ''), rating),
                         score = COALESCE(?, score),
                         cover_image_data = COALESCE(?, cover_image_data),
-                        updated_at = CURRENT_TIMESTAMP
+                        updated_at = datetime('now', 'localtime')
                         WHERE video_id = ?
                     """, (javdb_code or '', javdb_title or '', release_date or '', studio or '', rating_text or '', score, cover_image_data, video_id))
                 else:
@@ -11054,7 +11057,7 @@ class MediaLibrary:
                     self.cursor.execute("""
                         INSERT INTO javdb_info 
                         (video_id, javdb_code, javdb_title, release_date, studio, rating, score, cover_image_data, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                     """, (video_id, javdb_code, javdb_title, release_date, studio, rating_text, score, cover_image_data))
                 
                 existing_actor_count = 0
@@ -11772,7 +11775,7 @@ class MediaLibrary:
         try:
             self.cursor.execute("""
                 UPDATE actors
-                SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP
+                SET is_favorite = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (1 if is_favorite else 0, actor_id))
             self.conn.commit()

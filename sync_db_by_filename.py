@@ -240,7 +240,7 @@ def main():
 
     print("\n执行中...")
     for rid, _, new_path, _ in updated:
-        c.execute("UPDATE videos SET file_path = ?, updated_at = datetime('now') WHERE id = ?", (new_path, rid))
+        c.execute("UPDATE videos SET file_path = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (new_path, rid))
     for rid, _, _, _ in still_unmatched:
         for tbl in ['javdb_info', 'video_actors', 'javdb_info_tags', 'movies', 'tags']:
             c.execute(f"DELETE FROM {tbl} WHERE video_id = ?", (rid,))
@@ -260,7 +260,7 @@ def main():
                 if updates:
                     set_clause = ', '.join(f"{k}=?" for k in updates)
                     vals = list(updates.values()) + [vid]
-                    c.execute(f"UPDATE javdb_info SET {set_clause}, updated_at=datetime('now') WHERE video_id=?", vals)
+                    c.execute(f"UPDATE javdb_info SET {set_clause}, updated_at=datetime('now', 'localtime') WHERE video_id=?", vals)
             else:
                 cols = META_COPY_FIELDS
                 vals = [vid] + list(src)

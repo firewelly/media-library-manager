@@ -54,8 +54,8 @@ class ResumableSmartImporter:
                     description TEXT,
                     tags TEXT,
                     actors TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                     md5_hash TEXT,
                     source_folder TEXT,
                     device_name TEXT
@@ -69,7 +69,7 @@ class ResumableSmartImporter:
                     folder_path TEXT NOT NULL UNIQUE,
                     folder_name TEXT NOT NULL,
                     is_active INTEGER DEFAULT 1,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
                 )
             """)
             
@@ -100,6 +100,18 @@ class ResumableSmartImporter:
         except Exception:
             # 保底返回常用列名
             return "file_name"
+
+    def ensure_file_created_time_column(self):
+        """老库/自建库缺 file_created_time 列时补上（幂等）"""
+        try:
+            cols = {r[1] for r in self.cursor.execute("PRAGMA table_info(videos)")}
+            if "file_created_time" not in cols:
+                self.cursor.execute(
+                    "ALTER TABLE videos ADD COLUMN file_created_time TIMESTAMP"
+                )
+                self.conn.commit()
+        except Exception as e:
+            print(f"检查/新增 file_created_time 列失败: {e}")
     
     def load_cache(self) -> Dict:
         """加载缓存数据（支持备份回退）"""
@@ -437,17 +449,22 @@ class ResumableSmartImporter:
             stars = self.parse_stars_from_filename(filename)
             title = self.parse_title_from_filename(filename)
             duration, resolution = self.get_video_info(file_path)
-            created_time = datetime.fromtimestamp(os.path.getctime(file_path))
-            
+            self.ensure_file_created_time_column()
+            file_created_time = datetime.fromtimestamp(
+                os.path.getctime(file_path)
+            ).strftime("%Y-%m-%d %H:%M:%S")
+
             fn_col = self._resolve_filename_column()
             self.cursor.execute(f"""
                 INSERT INTO videos (
                     {fn_col}, file_path, file_size, duration, resolution,
-                    stars, title, md5_hash, source_folder, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    stars, title, md5_hash, source_folder,
+                    file_created_time, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+                          ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
             """, (
                 filename, file_path, file_size, duration, resolution,
-                stars, title, md5_hash, source_folder, created_time
+                stars, title, md5_hash, source_folder, file_created_time
             ))
             
             self.conn.commit()
@@ -462,7 +479,7 @@ class ResumableSmartImporter:
         try:
             fn_col = self._resolve_filename_column()
             self.cursor.execute(f"""
-                UPDATE videos SET file_path = ?, {fn_col} = ?, updated_at = CURRENT_TIMESTAMP
+                UPDATE videos SET file_path = ?, {fn_col} = ?, updated_at = datetime('now', 'localtime')
                 WHERE file_path = ?
             """, (new_path, os.path.basename(new_path), old_path))
             self.conn.commit()
@@ -475,7 +492,7 @@ class ResumableSmartImporter:
         """更新视频MD5"""
         try:
             self.cursor.execute("""
-                UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP
+                UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime')
                 WHERE file_path = ?
             """, (md5_hash, file_path))
             self.conn.commit()
@@ -666,7 +683,7 @@ class ResumableSmartImporter:
         # 批量更新MD5
         if records_to_update_md5:
             self.cursor.executemany("""
-                UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP 
+                UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') 
                 WHERE id = ?
             """, records_to_update_md5)
         
@@ -675,7 +692,7 @@ class ResumableSmartImporter:
             fn_col = self._resolve_filename_column()
             # 记录格式为 (new_path, db_filename_or_basename, id)
             self.cursor.executemany(f"""
-                UPDATE videos SET file_path = ?, {fn_col} = ?, updated_at = CURRENT_TIMESTAMP 
+                UPDATE videos SET file_path = ?, {fn_col} = ?, updated_at = datetime('now', 'localtime') 
                 WHERE id = ?
             """, records_to_update_path)
         

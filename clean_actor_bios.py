@@ -157,7 +157,7 @@ def main():
             print("原:", (r["bio"] or "")[:200].replace("\n", " "))
             print("新:", (new or "（置空）")[:200].replace("\n", " "))
         if args.apply:
-            conn.execute("UPDATE actors SET bio=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            conn.execute("UPDATE actors SET bio=?, updated_at=datetime('now', 'localtime') WHERE id=?",
                          (new, r["id"]))
     if args.apply:
         conn.commit()

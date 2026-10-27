@@ -248,7 +248,7 @@ def do_duplicate_merge(conn, cur, rows, stats, args):
     related = move_related_rows(cur, drop["id"], keep["id"])
     for m in related:
         log(f"    关联数据: {m}")
-    cur.execute("UPDATE videos SET tags = ?, stars = ?, updated_at = CURRENT_TIMESTAMP "
+    cur.execute("UPDATE videos SET tags = ?, stars = ?, updated_at = datetime('now', 'localtime') "
                 "WHERE id = ?", (tags, stars, keep["id"]))
     cur.execute("DELETE FROM videos WHERE id = ?", (drop["id"],))
     cur.execute("SELECT * FROM videos WHERE id = ?", (keep["id"],))
@@ -330,8 +330,18 @@ def do_concat_merge(conn, cur, rows, args):
     if make_thumbnail(out_path, thumb):
         with open(thumb, "rb") as f:
             thumb_blob = f.read()
-    created = min([r["file_created_time"] for r in rows if r["file_created_time"]]
-                  or [datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
+    # 取最早创建时间;历史数据可能是整数 unix 秒或多种文本格式,统一解析后比较
+    def _parse_time(v):
+        try:
+            if isinstance(v, (int, float)):
+                return datetime.fromtimestamp(v)
+            return datetime.fromisoformat(str(v).replace("T", " ").strip())
+        except Exception:
+            return None
+
+    _times = [t for t in (_parse_time(r["file_created_time"])
+                          for r in rows if r["file_created_time"]) if t]
+    created = (min(_times) if _times else datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
     ftype = folder_type(cur, out_dir)
 
     # 4) 写新记录 + 删旧记录

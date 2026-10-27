@@ -223,7 +223,7 @@ def apply_csv_md5_only(importer: ResumableSmartImporter, csv_index: Optional[MD5
                 row = importer.cursor.fetchone()
                 if row:
                     if not dry_run:
-                        importer.cursor.execute("UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (md5_val, row[0]))
+                        importer.cursor.execute("UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (md5_val, row[0]))
                     to_update.append((md5_val, local_path))
                     stats["updated"] += 1
                     stats["updated_by_file_path"] += 1
@@ -234,7 +234,7 @@ def apply_csv_md5_only(importer: ResumableSmartImporter, csv_index: Optional[MD5
                     row2 = importer.cursor.fetchone()
                     if row2:
                         if not dry_run:
-                            importer.cursor.execute("UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (md5_val, row2[0]))
+                            importer.cursor.execute("UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (md5_val, row2[0]))
                         to_update.append((md5_val, local_path))
                         stats["updated"] += 1
                         stats["updated_by_nas_path"] += 1
@@ -246,7 +246,7 @@ def apply_csv_md5_only(importer: ResumableSmartImporter, csv_index: Optional[MD5
                         row3 = importer.cursor.fetchone()
                         if row3:
                             if not dry_run:
-                                importer.cursor.execute("UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (md5_val, row3[0]))
+                                importer.cursor.execute("UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (md5_val, row3[0]))
                             to_update.append((md5_val, local_path))
                             stats["updated"] += 1
                             stats["updated_by_name_size"] += 1

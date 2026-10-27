@@ -194,7 +194,7 @@ class MediaLibraryCore:
             'device': {'width': 120, 'position': 6, 'text': '设备'},
             'duration': {'width': 120, 'position': 7, 'text': '时长'},
             'resolution': {'width': 150, 'position': 8, 'text': '分辨率'},
-            'file_created_time': {'width': 120, 'position': 9, 'text': '创建时间'},
+            'file_created_time': {'width': 150, 'position': 9, 'text': '创建时间'},
             'top_folder': {'width': 120, 'position': 10, 'text': '顶层文件夹'},
             'full_path': {'width': 200, 'position': 11, 'text': '完整路径'},
             'year': {'width': 60, 'position': 12, 'text': '年份'},
@@ -342,7 +342,7 @@ class MediaLibraryCore:
         try:
             self.cursor.execute("""
                 UPDATE actors
-                SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP
+                SET is_favorite = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (1 if is_favorite else 0, actor_id))
             self.conn.commit()
@@ -913,7 +913,7 @@ class MediaLibraryCore:
             if os.path.exists(file_path):
                 try:
                     stat = os.stat(file_path)
-                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime)
+                    file_created_time = datetime.fromtimestamp(stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S")
                 except:
                     pass
 
@@ -1206,7 +1206,7 @@ class MediaLibraryCore:
             video_id, existing_tags = res
             
             if result.get('no_tag'):
-                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", ('<无标签>', video_id))
+                self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", ('<无标签>', video_id))
                 self.conn.commit()
                 return True, "标记为<无标签>"
             
@@ -1220,7 +1220,7 @@ class MediaLibraryCore:
             
             final_tags = ", ".join(sorted(all_tags))
             
-            self.cursor.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (final_tags, video_id))
+            self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (final_tags, video_id))
             self.conn.commit()
             
             retry_mark = " (30帧重试成功)" if result.get('retry_used') else ""
@@ -3284,18 +3284,20 @@ class MainWindow(QMainWindow):
         return year_matches[-1] if year_matches else ""
 
     def _format_timestamp(self, timestamp):
-        """格式化时间戳"""
+        """格式化时间戳(库内规范: 'YYYY-MM-DD HH:MM:SS';兼容遗留整数/ISO 文本)"""
         if not timestamp:
             return ""
 
         try:
-            if isinstance(timestamp, str):
+            if isinstance(timestamp, int):
+                dt = datetime.fromtimestamp(timestamp)
+            elif isinstance(timestamp, str):
                 dt = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
             else:
                 dt = timestamp
-            return dt.strftime("%Y-%m-%d")
-        except:
-            return str(timestamp)[:10] if timestamp else ""
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return str(timestamp)[:19] if timestamp else ""
 
     def format_stars_display(self, stars):
         """格式化星级显示"""
@@ -3675,7 +3677,7 @@ class MainWindow(QMainWindow):
 
                     # 保存到数据库
                     self.core.cursor.execute(
-                        "UPDATE videos SET thumbnail_data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        "UPDATE videos SET thumbnail_data = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                         (thumbnail_data, video_id)
                     )
                     self.core.conn.commit()
@@ -3842,7 +3844,7 @@ class MainWindow(QMainWindow):
 
             self.core.cursor.execute("""
                 UPDATE videos
-                SET title = ?, description = ?, tags = ?, updated_at = CURRENT_TIMESTAMP
+                SET title = ?, description = ?, tags = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (title, description, tags, video_id))
 
@@ -3989,7 +3991,7 @@ class MainWindow(QMainWindow):
 
                 # 保存到数据库
                 self.core.cursor.execute(
-                    "UPDATE videos SET thumbnail_data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET thumbnail_data = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (thumbnail_data, video_id)
                 )
                 self.core.conn.commit()
