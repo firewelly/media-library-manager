@@ -155,7 +155,7 @@ class NFOImporter:
         for actor_name, thumb_url in actor_thumbs.items():
             try:
                 result = self.db_manager.execute_update(
-                    "UPDATE actors SET avatar_url = ?, updated_at = CURRENT_TIMESTAMP "
+                    "UPDATE actors SET avatar_url = ?, updated_at = datetime('now', 'localtime') "
                     "WHERE name = ? AND (avatar_url IS NULL OR avatar_url = '')",
                     (thumb_url, actor_name)
                 )
@@ -186,7 +186,7 @@ class NFOImporter:
                         set_clauses.append(f"{db_key} = CASE WHEN {db_key} IS NULL OR {db_key} = '' THEN ? ELSE {db_key} END")
                         values.append(javdb_fields[nfo_key])
                 if set_clauses:
-                    set_clauses.append("updated_at = CURRENT_TIMESTAMP")
+                    set_clauses.append("updated_at = datetime('now', 'localtime')")
                     values.append(video_id)
                     self.db_manager.execute_update(
                         f"UPDATE javdb_info SET {', '.join(set_clauses)} WHERE video_id = ?",
@@ -198,7 +198,7 @@ class NFOImporter:
                 if code:
                     self.db_manager.execute_update(
                         "INSERT INTO javdb_info (video_id, javdb_code, release_date, studio, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                        "VALUES (?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))",
                         (video_id, code, javdb_fields.get('release_date'), javdb_fields.get('studio'))
                     )
         except Exception as e:
@@ -251,7 +251,7 @@ class NFOImporter:
                 # 5. 都没匹配到，创建新演员
                 if not actor_id:
                     self.db_manager.execute_update(
-                        "INSERT INTO actors (name, created_at, updated_at) VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                        "INSERT INTO actors (name, created_at, updated_at) VALUES (?, datetime('now', 'localtime'), datetime('now', 'localtime'))",
                         (actor_name,)
                     )
                     created = self.db_manager.execute_query(
@@ -265,7 +265,7 @@ class NFOImporter:
                 if actor_id:
                     self.db_manager.execute_update(
                         "INSERT OR IGNORE INTO video_actors (video_id, actor_id, created_at) "
-                        "VALUES (?, ?, CURRENT_TIMESTAMP)",
+                        "VALUES (?, ?, datetime('now', 'localtime'))",
                         (video_id, actor_id)
                     )
         except Exception as e:
@@ -503,7 +503,7 @@ class BatchOperations:
                 return 0
 
             placeholders = ','.join(['?' for _ in video_ids])
-            query = f"UPDATE videos SET stars = ?, updated_at = CURRENT_TIMESTAMP WHERE id IN ({placeholders})"
+            query = f"UPDATE videos SET stars = ?, updated_at = datetime('now', 'localtime') WHERE id IN ({placeholders})"
 
             params = [stars] + video_ids
             return self.db_manager.execute_update(query, tuple(params))

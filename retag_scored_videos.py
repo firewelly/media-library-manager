@@ -111,7 +111,7 @@ def retag_videos(videos, conn, execute=False, use_pipeline=True, max_workers=3, 
         if analysis_result.get('no_tag'):
             if execute:
                 cursor.execute(
-                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     ('<无标签>', video_id)
                 )
                 conn.commit()
@@ -132,7 +132,7 @@ def retag_videos(videos, conn, execute=False, use_pipeline=True, max_workers=3, 
 
             if execute:
                 cursor.execute(
-                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (final_tags, video_id)
                 )
                 conn.commit()

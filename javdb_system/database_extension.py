@@ -36,8 +36,8 @@ def extend_database():
                 height TEXT,
                 measurements TEXT,
                 description TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
             )
         ''')
         
@@ -60,8 +60,8 @@ def extend_database():
                 cover_image_data BLOB,
                 magnet_links TEXT,
                 preview_images TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                 FOREIGN KEY (video_id) REFERENCES videos (id) ON DELETE CASCADE
             )
         ''')
@@ -72,7 +72,7 @@ def extend_database():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 video_id INTEGER NOT NULL,
                 actor_id INTEGER NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                 FOREIGN KEY (video_id) REFERENCES videos (id) ON DELETE CASCADE,
                 FOREIGN KEY (actor_id) REFERENCES actors (id) ON DELETE CASCADE,
                 UNIQUE(video_id, actor_id)
@@ -85,7 +85,7 @@ def extend_database():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tag_name TEXT UNIQUE NOT NULL,
                 tag_type TEXT DEFAULT 'general',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
             )
         ''')
         
@@ -95,7 +95,7 @@ def extend_database():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 javdb_info_id INTEGER NOT NULL,
                 tag_id INTEGER NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                 FOREIGN KEY (javdb_info_id) REFERENCES javdb_info (id) ON DELETE CASCADE,
                 FOREIGN KEY (tag_id) REFERENCES javdb_tags (id) ON DELETE CASCADE,
                 UNIQUE(javdb_info_id, tag_id)

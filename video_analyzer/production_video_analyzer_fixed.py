@@ -286,7 +286,7 @@ class ProductionVideoAnalyzer:
         # 创建新标签
         cursor.execute("""
             INSERT INTO tags (tag_name, tag_color, created_at)
-            VALUES (?, '#007bff', CURRENT_TIMESTAMP)
+            VALUES (?, '#007bff', datetime('now', 'localtime'))
         """, (tag_name,))
         
         return cursor.lastrowid
@@ -310,7 +310,7 @@ class ProductionVideoAnalyzer:
             # 更新视频描述和标签
             cursor.execute("""
                 UPDATE videos 
-                SET description = ?, tags = ?, updated_at = CURRENT_TIMESTAMP
+                SET description = ?, tags = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (description, tags_str, video_id))
             

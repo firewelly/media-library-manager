@@ -92,7 +92,7 @@ class ImprovedJavdbProcessor:
                         UPDATE javdb_info SET 
                         javdb_code = ?, javdb_url = ?, javdb_title = ?, release_date = ?, duration = ?,
                         studio = ?, score = ?, cover_url = ?, local_cover_path = ?, cover_image_data = ?,
-                        magnet_links = ?, updated_at = datetime('now')
+                        magnet_links = ?, updated_at = datetime('now', 'localtime')
                         WHERE video_id = ?
                     """, (
                         javdb_info.get('video_id', ''),
@@ -119,7 +119,7 @@ class ImprovedJavdbProcessor:
                         INSERT INTO javdb_info 
                         (video_id, javdb_code, javdb_url, javdb_title, release_date, duration, 
                          studio, score, cover_url, local_cover_path, cover_image_data, magnet_links, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                     """, (
                         video_id,
                         javdb_info.get('video_id', ''),

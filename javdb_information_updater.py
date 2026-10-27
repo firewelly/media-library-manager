@@ -496,7 +496,7 @@ def save_javdb_info_to_db_standalone(video_id, javdb_info):
                 duration = COALESCE(?, duration), studio = COALESCE(?, studio),
                 score = COALESCE(?, score), cover_url = COALESCE(?, cover_url),
                 local_cover_path = COALESCE(?, local_cover_path), cover_image_data = COALESCE(?, cover_image_data),
-                magnet_links = COALESCE(?, magnet_links), updated_at = datetime('now')
+                magnet_links = COALESCE(?, magnet_links), updated_at = datetime('now', 'localtime')
                 WHERE video_id = ?
             """, (
                 javdb_info.get('video_id') or None,
@@ -523,7 +523,7 @@ def save_javdb_info_to_db_standalone(video_id, javdb_info):
                 (video_id, javdb_code, javdb_url, javdb_title, release_date, duration, 
                  studio, score, cover_url, local_cover_path, cover_image_data, magnet_links, 
                  created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
             """, (
                 video_id,
                 javdb_info.get('video_id') or '',
@@ -582,7 +582,7 @@ def save_javdb_info_to_db_standalone(video_id, javdb_info):
 
                 if row:
                     actor_id = row[0]
-                    cursor.execute("UPDATE actors SET updated_at = datetime('now') WHERE id = ?", (actor_id,))
+                    cursor.execute("UPDATE actors SET updated_at = datetime('now', 'localtime') WHERE id = ?", (actor_id,))
                 else:
                     cursor.execute("SELECT id, profile_url FROM actors WHERE name = ?", (actor_name,))
                     row = cursor.fetchone()
@@ -591,12 +591,12 @@ def save_javdb_info_to_db_standalone(video_id, javdb_info):
                         existing_profile = row[1] or ''
                         if actor_link and not existing_profile.strip():
                             cursor.execute(
-                                "UPDATE actors SET profile_url = ?, updated_at = datetime('now') WHERE id = ?",
+                                "UPDATE actors SET profile_url = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                 (actor_link, actor_id)
                             )
                     else:
                         cursor.execute(
-                            "INSERT INTO actors (name, profile_url, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+                            "INSERT INTO actors (name, profile_url, created_at, updated_at) VALUES (?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))",
                             (actor_name, actor_link)
                         )
                         actor_id = cursor.lastrowid
@@ -604,7 +604,7 @@ def save_javdb_info_to_db_standalone(video_id, javdb_info):
                 # 建立视频-演员关联
                 if actor_id:
                     cursor.execute(
-                        "INSERT OR IGNORE INTO video_actors (video_id, actor_id, created_at) VALUES (?, ?, datetime('now'))",
+                        "INSERT OR IGNORE INTO video_actors (video_id, actor_id, created_at) VALUES (?, ?, datetime('now', 'localtime'))",
                         (video_id, actor_id)
                     )
 

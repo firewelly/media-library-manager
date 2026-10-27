@@ -171,15 +171,15 @@ def main():
     print(f"\n已备份 -> {bp}")
 
     cur.executemany(
-        "UPDATE videos SET file_path = ?, source_folder = ?, is_nas_online = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE videos SET file_path = ?, source_folder = ?, is_nas_online = 1, updated_at = datetime('now', 'localtime') WHERE id = ?",
         updates)
     cur.executemany(
-        "UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
         md5_fixes)
     cur.executemany(
         """INSERT INTO videos (file_path, file_name, title, stars, file_size, source_folder, md5_hash,
                                duration, resolution, file_created_time, is_nas_online, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))""",
         inserts)
     conn.commit()
     print(f"已写入：更新路径 {len(updates)} 条，修正 MD5 {len(md5_fixes)} 条，新增 {len(inserts)} 条")

@@ -301,7 +301,7 @@ def create_db_manager_adapter(main_window):
 
                     query = f"""
                         UPDATE videos
-                        SET {', '.join(set_clauses)}, updated_at = CURRENT_TIMESTAMP
+                        SET {', '.join(set_clauses)}, updated_at = datetime('now', 'localtime')
                         WHERE id = ?
                     """
 
@@ -626,7 +626,7 @@ def recalculate_md5_tool(main_window):
 
                         if not dry_run:
                             cursor.execute(
-                                "UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                "UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                                 (md5_hash, record_id)
                             )
                             conn.commit()

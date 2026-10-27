@@ -61,8 +61,8 @@ def init_empty_database():
             thumbnail_path TEXT,
             duration INTEGER,
             resolution TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+            updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
         )
     ''')
     
@@ -73,7 +73,7 @@ def init_empty_database():
             folder_path TEXT UNIQUE NOT NULL,
             folder_type TEXT DEFAULT 'local',
             is_active BOOLEAN DEFAULT 1,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
         )
     ''')
     
@@ -82,7 +82,7 @@ def init_empty_database():
         CREATE TABLE IF NOT EXISTS tags (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             tag_name TEXT UNIQUE NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
         )
     ''')
     

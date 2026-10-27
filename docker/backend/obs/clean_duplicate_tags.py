@@ -66,7 +66,7 @@ def clean_duplicate_tags(db_path="media_library.db"):
                 
                 # 更新数据库
                 cursor.execute(
-                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (cleaned_tags, video_id)
                 )
                 

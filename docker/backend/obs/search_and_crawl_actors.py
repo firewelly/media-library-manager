@@ -297,7 +297,7 @@ class ActorSearchAndCrawler:
             
             cursor.execute("""
                 UPDATE actors 
-                SET profile_url = ?, updated_at = CURRENT_TIMESTAMP
+                SET profile_url = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (profile_url, actor_id))
             

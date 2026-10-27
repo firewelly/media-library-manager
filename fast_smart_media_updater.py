@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 DB_NAME = "media_library.db"
@@ -194,7 +195,7 @@ def batch_update_md5(conn: sqlite3.Connection, md5_updates: List[Tuple[str, int]
         return
     cur = conn.cursor()
     cur.executemany(
-        "UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
         md5_updates,
     )
     conn.commit()
@@ -319,7 +320,7 @@ def process_folder(
                 stats.updated_count += 1
                 if not dry_run:
                     cur.execute(
-                        "UPDATE videos SET file_size = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        "UPDATE videos SET file_size = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                         (size, row["id"]),
                     )
             # 将已有记录的MD5预填到缓存，下次即使记录被误删也可跳过文件读取
@@ -394,7 +395,7 @@ def process_folder(
                 if existing_new and existing_new["id"] != match_row["id"]:
                     cur.execute("DELETE FROM videos WHERE id = ?", (existing_new["id"],))
                 cur.execute(
-                    "UPDATE videos SET file_path = ?, source_folder = ?, file_size = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET file_path = ?, source_folder = ?, file_size = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (path, folder, size, match_row["id"]),
                 )
         else:
@@ -412,7 +413,8 @@ def process_folder(
                         file_path, file_name, title, stars, file_size, source_folder,
                         md5_hash, duration, resolution, file_created_time, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                            datetime('now', 'localtime'), datetime('now', 'localtime'))
                     """,
                     (
                         path,
@@ -424,7 +426,11 @@ def process_folder(
                         md5_val or None,
                         duration,
                         resolution,
-                        int(os.path.getctime(path)) if os.path.exists(path) else None,
+                        datetime.fromtimestamp(os.path.getctime(path)).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        )
+                        if os.path.exists(path)
+                        else None,
                     ),
                 )
 
@@ -502,6 +508,25 @@ def run_fast_update(
     # 保存缓存（仅在开启MD5时）
     if enable_md5 and not dry_run:
         save_md5_cache(cache)
+
+    # 自检:时间字段格式守卫(库内约定为 'YYYY-MM-DD HH:MM:SS' 本地文本)
+    if not dry_run:
+        try:
+            bad = conn.execute(
+                """SELECT COUNT(*) FROM videos
+                   WHERE file_created_time IS NOT NULL
+                     AND CAST(file_created_time AS TEXT) NOT GLOB
+                         '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]'"""
+            ).fetchone()[0]
+            if bad > 0:
+                msg = (f"警告: file_created_time 有 {bad} 行不符合库内标准格式"
+                       "('YYYY-MM-DD HH:MM:SS' 文本),请运行 normalize_timestamps.py 修正")
+                if progress:
+                    progress(msg)
+                else:
+                    print(msg, file=sys.stderr)
+        except Exception:
+            pass
 
     if progress and not quiet:
         total_new = sum(s.new_count for s in results.values())

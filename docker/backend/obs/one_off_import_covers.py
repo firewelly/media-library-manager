@@ -104,8 +104,8 @@ def ensure_tables(cursor: sqlite3.Cursor) -> None:
             tags TEXT,
             actors TEXT,
             source TEXT DEFAULT 'manual-import',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+            updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
             FOREIGN KEY (video_id) REFERENCES videos (id) ON DELETE CASCADE,
             UNIQUE(video_id)
         )
@@ -149,7 +149,7 @@ def upsert_cover_for_code(cursor: sqlite3.Cursor, video_id: int, code: str, img_
             """
             UPDATE javdb_info
             SET javdb_code = ?, local_cover_path = ?, cover_image_data = ?, source = 'manual-import',
-                updated_at = datetime('now')
+                updated_at = datetime('now', 'localtime')
             WHERE video_id = ?
             """,
             (code.upper(), img_path, img_bytes, video_id)
@@ -159,7 +159,7 @@ def upsert_cover_for_code(cursor: sqlite3.Cursor, video_id: int, code: str, img_
             """
             INSERT OR REPLACE INTO javdb_info (
                 video_id, javdb_code, local_cover_path, cover_image_data, source, updated_at
-            ) VALUES (?, ?, ?, ?, 'manual-import', datetime('now'))
+            ) VALUES (?, ?, ?, ?, 'manual-import', datetime('now', 'localtime'))
             """,
             (video_id, code.upper(), img_path, img_bytes)
         )

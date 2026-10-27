@@ -552,7 +552,7 @@ def main():
                       + ("; ".join(changed) if changed else "无新增"), flush=True)
 
                 if args.apply and changed:
-                    sets.append("updated_at=CURRENT_TIMESTAMP")
+                    sets.append("updated_at=datetime('now', 'localtime')")
                     conn.execute(f"UPDATE actors SET {', '.join(sets)} WHERE id=?", vals + [row["id"]])
                     conn.commit()
                 for f in stat:

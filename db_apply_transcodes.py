@@ -151,8 +151,8 @@ def main():
     shutil.copy2(DB, bp)
     print(f"\n已备份 -> {bp}")
 
-    cur.executemany("UPDATE videos SET file_path=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", path_updates)
-    cur.executemany("UPDATE videos SET md5_hash=?, file_size=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", md5_updates)
+    cur.executemany("UPDATE videos SET file_path=?, updated_at=datetime('now', 'localtime') WHERE id=?", path_updates)
+    cur.executemany("UPDATE videos SET md5_hash=?, file_size=?, updated_at=datetime('now', 'localtime') WHERE id=?", md5_updates)
     if deletes:
         cur.executemany("DELETE FROM video_actors WHERE video_id=?", [(i,) for i in deletes])
         cur.executemany("DELETE FROM videos WHERE id=?", [(i,) for i in deletes])
@@ -169,7 +169,7 @@ def main():
             rows.append((nfd(to_mac(dst)), name, title, stars, size, '/Volumes/Video/usr', md5))
         cur.executemany('''INSERT INTO videos (file_path, file_name, title, stars, file_size, source_folder,
                                                 md5_hash, is_nas_online, created_at, updated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)''', rows)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))''', rows)
     conn.commit()
     print(f"已写入：路径 {len(path_updates)}，size/md5 {len(md5_updates)}，删除 {len(deletes)}，新增 {len(inserts)}")
     return 0

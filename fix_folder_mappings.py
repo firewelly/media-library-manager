@@ -257,7 +257,7 @@ def main():
     print(f"\n判定结果: 可修正 {len(fix)} | 文件放错文件夹 {len(misplaced)} | 人工确认 {len(manual)}")
     if args.apply and fix:
         for t in fix:
-            cur.execute("""UPDATE javdb_info SET javdb_code=?, javdb_title=?, updated_at=CURRENT_TIMESTAMP
+            cur.execute("""UPDATE javdb_info SET javdb_code=?, javdb_title=?, updated_at=datetime('now', 'localtime')
                            WHERE video_id=?""", (t["file_code"], t["javdb_title"], t["vid"]))
             cur.execute("DELETE FROM video_actors WHERE video_id=?", (t["vid"],))
             for a in t["javdb_actors"]:

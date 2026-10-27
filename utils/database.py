@@ -55,8 +55,8 @@ class DatabaseManager:
                     name TEXT UNIQUE NOT NULL,
                     avatar_path TEXT,
                     info_url TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (datetime('now', 'localtime'))
                 )
             ''')
 
@@ -245,7 +245,7 @@ class DatabaseManager:
 
             query = f"""
                 UPDATE videos
-                SET {', '.join(set_clauses)}, updated_at = CURRENT_TIMESTAMP
+                SET {', '.join(set_clauses)}, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """
 

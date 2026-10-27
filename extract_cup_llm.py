@@ -171,7 +171,7 @@ def main():
             if cup and re.fullmatch(r"[A-La-l]", str(cup)) and evidence_ok(ev, sources):
                 found.append((aid, a["name"], cup.upper(), ev[:70]))
                 if args.apply:
-                    conn.execute("""UPDATE actors SET cup=?, updated_at=CURRENT_TIMESTAMP
+                    conn.execute("""UPDATE actors SET cup=?, updated_at=datetime('now', 'localtime')
                                     WHERE id=? AND (cup IS NULL OR cup='')""", (cup.upper(), aid))
             if i % 25 == 0 or i == len(futs):
                 conn.commit() if args.apply else None

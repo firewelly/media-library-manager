@@ -85,7 +85,7 @@ class AdvancedToolsManager:
                         stat = os.stat(file_path)
                         file_created_time = datetime.fromtimestamp(
                             stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_ctime
-                        )
+                        ).strftime("%Y-%m-%d %H:%M:%S")
                     except Exception as e:
                         logger.warning(f"无法获取文件创建时间 {file_path}: {str(e)}")
                     

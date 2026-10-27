@@ -100,7 +100,7 @@ def create_actor_movies_table():
                 release_date TEXT,
                 has_magnet BOOLEAN DEFAULT 0,
                 magnet_links TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
                 FOREIGN KEY (actor_id) REFERENCES actors (id) ON DELETE CASCADE,
                 UNIQUE(actor_id, javdb_code)
             )

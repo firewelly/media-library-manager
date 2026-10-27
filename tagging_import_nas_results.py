@@ -73,7 +73,7 @@ def main():
             javdb_set = get_javdb_tags(cur, vid)
             final = ', '.join(sorted(javdb_set.union(set(generated))))
             if not args.dry_run:
-                cur.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                cur.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                             (final, vid))
                 for t in generated:
                     cur.execute("INSERT OR IGNORE INTO tags (tag_name) VALUES (?)", (t,))
@@ -81,7 +81,7 @@ def main():
                 samples.append((vid, 'ok', final))
         elif status == 'no_tag':
             if not args.dry_run:
-                cur.execute("UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                cur.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                             ('<无标签>', vid))
             if len(samples) < 5:
                 samples.append((vid, 'no_tag', '<无标签>'))

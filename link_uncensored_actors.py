@@ -120,7 +120,7 @@ def main():
         info = cache.get(r["name"]) or {}
         uid = info.get("uncensored")
         if uid and not (r["profile_url_uncensored"] if "profile_url_uncensored" in r.keys() else None):
-            cur.execute("""UPDATE actors SET javdb_uncensored_id=?, profile_url_uncensored=?, updated_at=CURRENT_TIMESTAMP
+            cur.execute("""UPDATE actors SET javdb_uncensored_id=?, profile_url_uncensored=?, updated_at=datetime('now', 'localtime')
                            WHERE id=?""", (uid, f"https://javdb.com/actors/{uid}", r["id"]))
             updated += 1
     conn.commit()

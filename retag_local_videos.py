@@ -145,7 +145,7 @@ def clean(cursor, conn):
         
         if new_tags != tags:
             cursor.execute(
-                "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                 (new_tags, vid_id)
             )
             cleaned_count += 1
@@ -190,7 +190,7 @@ def retag_with_vocabulary(cursor, conn):
             
             if new_tags != tags:
                 cursor.execute(
-                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (new_tags, vid_id)
                 )
                 updated += 1

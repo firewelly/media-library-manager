@@ -140,7 +140,7 @@ def upsert_missing_javdb_code(db_path: str) -> Tuple[int, int]:
             cursor.execute(
                 """
                 INSERT INTO javdb_info (video_id, javdb_code, created_at, updated_at)
-                VALUES (?, ?, datetime('now'), datetime('now'))
+                VALUES (?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                 """,
                 (video_id, code_norm),
             )
@@ -148,7 +148,7 @@ def upsert_missing_javdb_code(db_path: str) -> Tuple[int, int]:
         else:
             # 仅更新 javdb_code
             cursor.execute(
-                "UPDATE javdb_info SET javdb_code = ?, updated_at = datetime('now') WHERE id = ?",
+                "UPDATE javdb_info SET javdb_code = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                 (code_norm, j_id),
             )
             updated += 1

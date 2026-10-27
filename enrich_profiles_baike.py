@@ -236,7 +236,7 @@ def main():
               + ("; ".join(changed) if changed else "无新增字段"))
 
         if args.apply and changed:
-            sets.append("updated_at=CURRENT_TIMESTAMP")
+            sets.append("updated_at=datetime('now', 'localtime')")
             conn.execute(f"UPDATE actors SET {', '.join(sets)} WHERE id=?", vals + [row["id"]])
             for f in ("birth_date", "height", "measurements", "debut_date", "description"):
                 if any(s.startswith(f + "=") for s in sets):

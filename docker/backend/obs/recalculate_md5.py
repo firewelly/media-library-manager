@@ -105,7 +105,7 @@ def recalculate_empty_md5_hashes(batch_size=50, dry_run=False):
             if batch_updates and not dry_run:
                 try:
                     cursor.executemany(
-                        "UPDATE videos SET md5_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        "UPDATE videos SET md5_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                         batch_updates
                     )
                     conn.commit()

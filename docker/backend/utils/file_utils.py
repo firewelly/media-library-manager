@@ -285,8 +285,8 @@ class FileUtils:
             return False
 
     @staticmethod
-    def get_file_created_time(file_path: str) -> Optional[datetime]:
-        """获取文件创建时间"""
+    def get_file_created_time(file_path: str) -> Optional[str]:
+        """获取文件创建时间(库内统一格式 'YYYY-MM-DD HH:MM:SS' 本地时区)"""
         try:
             if platform.system() == "Windows":
                 # Windows系统
@@ -296,7 +296,7 @@ class FileUtils:
                 stat = os.stat(file_path)
                 timestamp = stat.st_birthtime if hasattr(stat, 'st_birthtime') else stat.st_mtime
 
-            return datetime.fromtimestamp(timestamp)
+            return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
         except Exception as e:
             logger.error(f"获取文件创建时间失败 {file_path}: {e}")
             return None

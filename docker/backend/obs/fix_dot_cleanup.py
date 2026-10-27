@@ -115,7 +115,7 @@ def fix_database_and_files(db_path="media_library.db", dry_run=True):
                     try:
                         cursor.execute("""
                             UPDATE videos 
-                            SET title = ?, file_name = ?, file_path = ?, updated_at = CURRENT_TIMESTAMP
+                            SET title = ?, file_name = ?, file_path = ?, updated_at = datetime('now', 'localtime')
                             WHERE id = ?
                         """, (new_title, new_file_name, new_file_path, record_id))
                         updated_count += 1

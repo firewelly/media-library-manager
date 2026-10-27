@@ -95,7 +95,7 @@ class AvatarFixer:
         try:
             cursor.execute("""
                 UPDATE actors 
-                SET avatar_data = ?, updated_at = CURRENT_TIMESTAMP
+                SET avatar_data = ?, updated_at = datetime('now', 'localtime')
                 WHERE id = ?
             """, (avatar_data, actor_id))
             

@@ -137,7 +137,7 @@ def batch_clean_titles(db_path="media_library.db", dry_run=True):
                     try:
                         cursor.execute("""
                             UPDATE videos 
-                            SET title = ?, updated_at = CURRENT_TIMESTAMP
+                            SET title = ?, updated_at = datetime('now', 'localtime')
                             WHERE id = ?
                         """, (cleaned_title, video_id))
                         updated_count += 1

@@ -103,7 +103,7 @@ def comprehensive_tag_cleanup(db_path="media_library.db"):
             # 如果标签发生了变化，更新数据库
             if cleaned_tags != original_tags:
                 cursor.execute(
-                    "UPDATE videos SET tags = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (cleaned_tags, video_id)
                 )
                 

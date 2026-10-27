@@ -236,7 +236,7 @@ def main():
         print(f"[命中] DB#{row['id']} {row['name']} (匹配 '{matched_tok}') -> {'; '.join(changed) if changed else '无新增字段'}")
 
         if args.apply and changed:
-            sets.append("updated_at=CURRENT_TIMESTAMP")
+            sets.append("updated_at=datetime('now', 'localtime')")
             conn.execute(f"UPDATE actors SET {', '.join(sets)} WHERE id=?", vals + [row["id"]])
             filled_birth += any(s.startswith("birth_date") for s in sets)
             filled_h += any(s.startswith("height") for s in sets)
@@ -254,7 +254,7 @@ def main():
             "AND height<>'' AND CAST(height AS INTEGER) NOT BETWEEN 120 AND 210"
         ).fetchall()
         for b in bad:
-            conn.execute("UPDATE actors SET height=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?", (b["id"],))
+            conn.execute("UPDATE actors SET height=NULL, updated_at=datetime('now', 'localtime') WHERE id=?", (b["id"],))
         conn.commit()
         print(f"[清理] 清除 {len(bad)} 个不合理身高值: "
               + ", ".join(f"{b['name']}({b['height']})" for b in bad[:10]))

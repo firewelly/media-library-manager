@@ -99,8 +99,8 @@ def main():
     shutil.copy2(args.db, bp)
     print(f"\n已备份 -> {bp}")
 
-    cur.executemany("UPDATE videos SET file_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", path_updates)
-    cur.executemany("UPDATE videos SET source_folder = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", sf_updates)
+    cur.executemany("UPDATE videos SET file_path = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", path_updates)
+    cur.executemany("UPDATE videos SET source_folder = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", sf_updates)
     conn.commit()
     print(f"已更新：file_path {len(path_updates)} 条，source_folder {len(sf_updates)} 条")
     return 0
