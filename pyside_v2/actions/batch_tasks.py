@@ -261,8 +261,10 @@ def batch_calculate_md5(main_window):
     core = main_window.core
 
     def task(progress_cb, log_cb, cancel_cb):
+        scope_sql, scope_params = core.online_scope("videos")
         core.cursor.execute(
-            "SELECT id, file_path FROM videos WHERE (md5_hash IS NULL OR md5_hash = '') AND is_nas_online = 1"
+            f"SELECT id, file_path FROM videos WHERE (md5_hash IS NULL OR md5_hash = '') AND {scope_sql}",
+            scope_params
         )
         videos = core.cursor.fetchall()
         total = len(videos)
@@ -416,8 +418,10 @@ def batch_generate_thumbnails(main_window):
     core = main_window.core
 
     def task(progress_cb, log_cb, cancel_cb):
+        scope_sql, scope_params = core.online_scope("videos")
         core.cursor.execute(
-            "SELECT id, file_path FROM videos WHERE is_nas_online = 1 AND thumbnail_data IS NULL"
+            f"SELECT id, file_path FROM videos WHERE {scope_sql} AND thumbnail_data IS NULL",
+            scope_params
         )
         videos = core.cursor.fetchall()
         total = len(videos)
@@ -489,9 +493,11 @@ def batch_import_nfo(main_window):
 
     def task(progress_cb, log_cb, cancel_cb):
         log_cb("查找需要导入 NFO 的视频…")
+        scope_sql, scope_params = core.online_scope("videos")
         core.cursor.execute(
-            "SELECT id, file_path FROM videos WHERE is_nas_online = 1 AND id NOT IN "
-            "(SELECT DISTINCT video_id FROM video_actors)"
+            f"SELECT id, file_path FROM videos WHERE {scope_sql} AND id NOT IN "
+            "(SELECT DISTINCT video_id FROM video_actors)",
+            scope_params
         )
         videos = core.cursor.fetchall()
         total = len(videos)
@@ -537,10 +543,12 @@ def batch_import_javdb(main_window):
     def task(progress_cb, log_cb, cancel_cb):
         from utils import jav as utils_jav
         log_cb("查找需要抓取 JAVDB 的视频…")
+        scope_sql, scope_params = core.online_scope("v")
         core.cursor.execute(
             "SELECT v.id, v.file_name FROM videos v "
             "LEFT JOIN javdb_info j ON v.id = j.video_id "
-            "WHERE j.javdb_title IS NULL AND v.is_nas_online = 1"
+            f"WHERE j.javdb_title IS NULL AND {scope_sql}",
+            scope_params
         )
         videos = core.cursor.fetchall()
         total = len(videos)

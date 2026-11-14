@@ -1176,6 +1176,19 @@ class MediaLibraryCore:
         except Exception as e:
             return False, f"清理失败: {str(e)}"
 
+    def _save_description_if_empty(self, video_id, description):
+        """仅当现有简介为空时写入，避免覆盖已有内容。返回是否实际写入。"""
+        description = (description or '').strip()
+        if not description:
+            return False
+        self.cursor.execute(
+            "UPDATE videos SET description = ?, updated_at = datetime('now', 'localtime') "
+            "WHERE id = ? AND (description IS NULL OR TRIM(description) = '')",
+            (description, video_id)
+        )
+        self.conn.commit()
+        return self.cursor.rowcount > 0
+
     def auto_tag_video(self, video_path, use_retry=False):
         """自动为视频生成标签
         
@@ -1204,14 +1217,20 @@ class MediaLibraryCore:
                 return False, "数据库记录未找到"
                 
             video_id, existing_tags = res
+            description = (result.get('description') or '').strip()
             
             if result.get('no_tag'):
                 self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", ('<无标签>', video_id))
                 self.conn.commit()
+                self._save_description_if_empty(video_id, description)
                 return True, "标记为<无标签>"
             
             tags = result.get('generated_tags', [])
             if not tags:
+                if self._save_description_if_empty(video_id, description):
+                    return True, "已写入简介（未生成标签）"
+                if description:
+                    return True, "已有简介，未覆盖"
                 return True, "未生成标签"
             
             existing_set = set([t.strip() for t in (existing_tags or "").split(",") if t.strip()])
@@ -1222,6 +1241,7 @@ class MediaLibraryCore:
             
             self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (final_tags, video_id))
             self.conn.commit()
+            self._save_description_if_empty(video_id, description)
             
             retry_mark = " (30帧重试成功)" if result.get('retry_used') else ""
             return True, f"已添加标签: {', '.join(tags)}{retry_mark}"

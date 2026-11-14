@@ -14,19 +14,22 @@
 派生或留空（详情面板单独查）。
 """
 
+import os
+
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex
 
 
-# 列表核心查询字段顺序（与 load_page 的 SELECT 严格一致）
+# 列表核心查询字段顺序（与 _build_query 的 SELECT 严格一致）
 # 0:id 1:file_path 2:file_name 3:title 4:stars 5:tags 6:file_size
-# 7:is_nas_online 8:duration 9:resolution 10:file_created_time 11:source_folder 12:md5_hash
-# 13:actors(子查询 GROUP_CONCAT)
-# 14:javdb_code(子查询) 15:javdb_rating(子查询)
+# 7:duration 8:resolution 9:file_created_time 10:source_folder
+# 11:actors(子查询 GROUP_CONCAT)
+# 12:javdb_code(子查询) 13:javdb_rating(子查询)
+# 状态列不再查 is_nas_online（逐视频快照会失真），改由库根挂载状态实时推导
 FIELD_INDEX = {
     'id': 0, 'file_path': 1, 'file_name': 2, 'title': 3, 'stars': 4,
-    'tags': 5, 'file_size': 6, 'is_nas_online': 7, 'duration': 8,
-    'resolution': 9, 'file_created_time': 10, 'source_folder': 11, 'md5_hash': 12,
-    'actors': 13, 'javdb_code': 14, 'javdb_rating': 15,
+    'tags': 5, 'file_size': 6, 'duration': 7,
+    'resolution': 8, 'file_created_time': 9, 'source_folder': 10,
+    'actors': 11, 'javdb_code': 12, 'javdb_rating': 13,
 }
 
 # 显示列：列标识 → (显示名, 数据源字段名, 默认宽度, 对齐方式)
@@ -53,7 +56,7 @@ SORT_MAPPING = {
     'stars': 'stars',
     'tags': 'tags',
     'size': 'file_size',
-    'status': 'is_nas_online',
+    'status': 'source_folder',  # 实际排序在 _build_query 里按库根在线状态特判
     'duration': 'duration',
     'resolution': 'resolution',
     'javdb_rating': 'javdb_rating',
@@ -76,6 +79,7 @@ class VideoTableModel(QAbstractTableModel):
         self._page_size = page_size
         self._total_count = 0           # 总行数（分页总数）
         self._current_page_no = 0       # 当前页码（0-based）
+        self._root_status = {}          # {库根目录: 是否在线}，由主窗口注入
 
         # 列定义
         self._col_keys = [c[0] for c in DISPLAY_COLUMNS]
@@ -118,6 +122,10 @@ class VideoTableModel(QAbstractTableModel):
         return None
 
     # ---- 数据注入 ----
+    def set_root_status(self, root_status):
+        """注入 {库根目录: 是否在线}，状态列据此实时推导。"""
+        self._root_status = dict(root_status or {})
+
     def set_page(self, page_rows, total_count, page_no):
         self.beginResetModel()
         self._page = list(page_rows)
@@ -167,12 +175,23 @@ class VideoTableModel(QAbstractTableModel):
         if col_key == 'size':
             return row[FIELD_INDEX['file_size']]
         if col_key == 'status':
-            return row[FIELD_INDEX['is_nas_online']]
+            return self._is_online(row[FIELD_INDEX['source_folder']])
         if col_key == 'source_folder':
             return row[FIELD_INDEX['source_folder']]
         if col_key in FIELD_INDEX:
             return row[FIELD_INDEX[col_key]]
         return None
+
+    def _is_online(self, folder):
+        """按所属库根目录的挂载状态判断在线（最长前缀匹配）。"""
+        if not folder:
+            return False
+        best = None
+        for root in self._root_status:
+            if folder == root or folder.startswith(os.path.join(root, '')):
+                if best is None or len(root) > len(best):
+                    best = root
+        return bool(self._root_status.get(best)) if best is not None else False
 
     def _display_text(self, col_key, raw, row):
         if col_key == 'title':
