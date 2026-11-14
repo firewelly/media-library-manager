@@ -85,9 +85,12 @@ class StatsWorker(QThread):
         try:
             cur = self.core.conn.cursor()
             out = {}
-            cur.execute("SELECT COUNT(*), COALESCE(SUM(file_size),0), "
-                        "COALESCE(SUM(is_nas_online),0) FROM videos")
-            out["total"], out["size"], out["online"] = cur.fetchone()
+            cur.execute("SELECT COUNT(*), COALESCE(SUM(file_size),0) FROM videos")
+            out["total"], out["size"] = cur.fetchone()
+            # 在线数以库根挂载状态实时统计，不看逐视频快照
+            scope_sql, scope_params = self.core.online_scope("videos")
+            cur.execute(f"SELECT COUNT(*) FROM videos WHERE {scope_sql}", scope_params)
+            out["online"] = cur.fetchone()[0]
             cur.execute("SELECT COUNT(*) FROM actors")
             out["actors"] = cur.fetchone()[0]
             cur.execute("SELECT COUNT(*) FROM tags")

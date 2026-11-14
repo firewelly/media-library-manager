@@ -9,6 +9,7 @@ Phase 2: 高性能视频列表（QTableView + QAbstractTableModel）+ load_video
 import os
 import json
 import platform
+import sqlite3
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStatusBar,
@@ -1269,11 +1270,25 @@ class MainWindow(QMainWindow):
         # 独立 cursor 避免和主线程/详情子查询的 cursor 冲突）。
         def do_query():
             cur = self.core.conn.cursor()
-            count_sql = f"SELECT COUNT(*) FROM videos v {where_clause}"
-            cur.execute(count_sql, params)
+            # 强制走列表覆盖索引：查询列/过滤列都在索引内，避免行读取触发缩略图 BLOB 页
+            hint = " INDEXED BY idx_videos_list_cover"
+
+            def run(sql, sql_params):
+                try:
+                    cur.execute(sql, sql_params)
+                except sqlite3.OperationalError as e:
+                    # 旧库尚未建覆盖索引时回退
+                    if "no such index" in str(e).lower():
+                        cur.execute(sql.replace(hint, ""), sql_params)
+                    else:
+                        raise
+
+            count_sql = f"SELECT COUNT(*) FROM videos v{hint} {where_clause}"
+            run(count_sql, params)
             total = cur.fetchone()[0]
-            page_sql = f"SELECT {fields} FROM videos v {where_clause} {order_clause} LIMIT ? OFFSET ?"
-            cur.execute(page_sql, params + [limit, offset])
+            page_sql = (f"SELECT {fields} FROM videos v{hint} {where_clause} "
+                        f"{order_clause} LIMIT ? OFFSET ?")
+            run(page_sql, params + [limit, offset])
             rows = cur.fetchall()
             cur.close()
             return rows, total
@@ -1288,14 +1303,13 @@ class MainWindow(QMainWindow):
     def _build_query(self):
         """构建查询 SQL 各部分（同步，不执行）。"""
         fields = ('v.id, v.file_path, v.file_name, v.title, v.stars, v.tags, v.file_size, '
-                  'v.is_nas_online, v.duration, v.resolution, v.file_created_time, '
-                  'v.source_folder, v.md5_hash, '
-                  # 演员子查询（索引13）
+                  'v.duration, v.resolution, v.file_created_time, v.source_folder, '
+                  # 演员子查询（索引11）
                   '(SELECT GROUP_CONCAT(a.name, ", ") FROM video_actors va '
                   'JOIN actors a ON va.actor_id=a.id WHERE va.video_id=v.id) AS actors_display, '
-                  # JAVDB 番号子查询（索引14）
+                  # JAVDB 番号子查询（索引12）
                   '(SELECT j.javdb_code FROM javdb_info j WHERE j.video_id=v.id) AS javdb_code, '
-                  # JAVDB 评分子查询（索引15）
+                  # JAVDB 评分子查询（索引13）
                   '(SELECT j.score FROM javdb_info j WHERE j.video_id=v.id) AS javdb_rating')
 
         conditions = []
@@ -1305,8 +1319,11 @@ class MainWindow(QMainWindow):
             self._apply_search_filters(conditions, params)
         self._apply_nav_filter(conditions, params)
 
+        # 在线状态以库根文件夹为粒度实时判断（不再看逐视频快照 is_nas_online）
         if getattr(self, 'show_online_only', False):
-            conditions.append("v.is_nas_online = 1")
+            scope_sql, scope_params = self.core.online_scope('v')
+            conditions.append(scope_sql)
+            params.extend(scope_params)
 
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
@@ -1319,8 +1336,17 @@ class MainWindow(QMainWindow):
         if not getattr(self.core, 'sort_column_name', None):
             direction = "DESC"
         order_clause = f"ORDER BY {order_col} {direction}"
+        if getattr(self.core, 'sort_column_name', None) == 'status':
+            # 与列表显示一致：按所属库根是否在线分组
+            online_roots, _ = self.core.get_online_roots()
+            if online_roots:
+                cases = " ".join("WHEN v.source_folder LIKE ? THEN 1" for _ in online_roots)
+                order_clause = f"ORDER BY CASE {cases} ELSE 0 END {direction}"
+                params.extend(os.path.join(r, '') + '%' for r in online_roots)
+            else:
+                order_clause = f"ORDER BY v.source_folder {direction}"
 
-        # 有筛选时不排序（结果少；排序+is_nas_online 会退化全表扫）
+        # 有筛选时不排序（结果少；排序会退化全表扫）
         has_filter = bool(self._search_text) or self._nav_filter in (
             'favorites', 'recent', 'notag'
         ) or self._nav_filter.startswith('folder:')
@@ -1337,6 +1363,8 @@ class MainWindow(QMainWindow):
         """查询完成（主线程）：更新模型 + 状态栏。"""
         page_size = self.video_model.page_size
         offset = page_no * page_size
+        # 状态列按库根挂载情况实时显示
+        self.video_model.set_root_status(self.core.get_library_root_status())
         self.video_model.set_page(rows, total, page_no)
         # 封面墙同步同一份数据；视图可见时才懒加载缩略图
         self.cover_model.set_page(rows)

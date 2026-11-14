@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-针对所有在线且没有标签的视频，使用30B模型自动打标签
+针对所有在线且没有标签的视频，使用30B模型自动打标签。
+默认只处理"从未打过标签"（空/NULL）的视频；已标记 <无标签> 的不再自动二次分析，
+确需重试时加 --include-no-tag。
 用法:
   # 预览模式（只看不改，默认）
   python3 retag_scored_videos.py
@@ -25,6 +27,13 @@ import argparse
 # 确保可以导入项目模块
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# 从 MacMgt 配置目录注入 API 密钥（SILICONFLOW_API_KEY 等），不覆盖已有环境变量
+try:
+    from utils.secrets import load_keys
+    load_keys()
+except Exception as e:
+    print(f"密钥加载跳过: {e}")
+
 from video_analyzer.adapter import VideoContentAnalyzer
 
 
@@ -37,30 +46,51 @@ def get_db_path():
     return db_path
 
 
-def get_untagged_online_videos(conn, folder=None):
+def get_online_roots(conn):
+    """活跃库根里当前实际挂载的目录（与 GUI 的在线判定一致）。"""
+    cursor = conn.cursor()
+    roots = [r[0] for r in cursor.execute(
+        "SELECT folder_path FROM folders WHERE is_active = 1") if r[0]]
+    return [r for r in roots if os.path.isdir(r)]
+
+
+def get_untagged_online_videos(conn, folder=None, include_no_tag=False):
     """
-    获取所有在线且没有标签的视频
+    获取所有在线且"从未打过标签"的视频（在线=所属库根已挂载）
+
+    默认跳过已标记 '<无标签>' 的视频——它们已经分析过并按约定记为无标签，
+    不再自动二次分析；确需重试时用 --include-no-tag。
     返回: [(id, file_path, title, stars, current_tags), ...]
     """
     cursor = conn.cursor()
+    roots = get_online_roots(conn)
+    if not roots:
+        print("没有在线文件夹，无法打标签")
+        return []
 
-    if folder:
-        cursor.execute("""
-            SELECT id, file_path, title, stars, tags
-            FROM videos
-            WHERE (tags IS NULL OR tags = '' OR tags = '<无标签>')
-              AND is_nas_online = 1
-              AND file_path LIKE ? || '%'
-            ORDER BY id
-        """, (folder,))
+    scope_parts, params = [], []
+    for root in roots:
+        scope_parts.append("(source_folder = ? OR source_folder LIKE ?)")
+        params += [root, os.path.join(root, '') + '%']
+    scope = "(" + " OR ".join(scope_parts) + ")"
+
+    if include_no_tag:
+        tag_cond = "(tags IS NULL OR tags = '' OR tags = '<无标签>')"
     else:
-        cursor.execute("""
-            SELECT id, file_path, title, stars, tags
-            FROM videos
-            WHERE (tags IS NULL OR tags = '' OR tags = '<无标签>')
-              AND is_nas_online = 1
-            ORDER BY id
-        """)
+        tag_cond = "(tags IS NULL OR tags = '')"
+
+    sql = f"""
+        SELECT id, file_path, title, stars, tags
+        FROM videos
+        WHERE {tag_cond}
+          AND {scope}
+    """
+    if folder:
+        sql += " AND file_path LIKE ? || '%'"
+        params.append(folder)
+    sql += " ORDER BY id"
+
+    cursor.execute(sql, params)
 
     rows = cursor.fetchall()
 
@@ -74,6 +104,22 @@ def get_untagged_online_videos(conn, folder=None):
             print(f"  跳过(文件不存在): {fpath}")
 
     return valid
+
+
+def save_description_if_empty(conn, video_id, description):
+    """仅当现有简介为空时写入，避免覆盖已有内容。返回是否实际写入。"""
+    description = (description or '').strip()
+    if not description:
+        return False
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE videos SET description = ?, updated_at = datetime('now', 'localtime') "
+        "WHERE id = ? AND (description IS NULL OR TRIM(description) = '')",
+        (description, video_id)
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
 
 
 def retag_videos(videos, conn, execute=False, use_pipeline=True, max_workers=3, delay=2.0):
@@ -106,6 +152,7 @@ def retag_videos(videos, conn, execute=False, use_pipeline=True, max_workers=3, 
             continue
 
         generated_tags = analysis_result.get('generated_tags', [])
+        description = analysis_result.get('description', '')
 
         # 标记为无标签
         if analysis_result.get('no_tag'):
@@ -115,6 +162,8 @@ def retag_videos(videos, conn, execute=False, use_pipeline=True, max_workers=3, 
                     ('<无标签>', video_id)
                 )
                 conn.commit()
+                if save_description_if_empty(conn, video_id, description):
+                    print(f"  ✓ 简介已写入 ({len(description)}字)")
             print(f"  → 标记为 <无标签>")
             no_tag_count += 1
             processed += 1
@@ -136,12 +185,17 @@ def retag_videos(videos, conn, execute=False, use_pipeline=True, max_workers=3, 
                     (final_tags, video_id)
                 )
                 conn.commit()
+                if save_description_if_empty(conn, video_id, description):
+                    print(f"  ✓ 简介已写入 ({len(description)}字)")
 
             print(f"  ✓ 新标签: {', '.join(generated_tags)}")
             print(f"  ✓ 合并后: {final_tags}")
             updated += 1
         else:
-            print(f"  - 未生成标签")
+            if execute and save_description_if_empty(conn, video_id, description):
+                print(f"  ✓ 简介已写入（未生成标签）")
+            else:
+                print(f"  - 未生成标签")
 
         processed += 1
 
@@ -164,6 +218,8 @@ def main():
     parser.add_argument("--no-pipeline", action="store_true", help="不使用流水线模式（串行处理）")
     parser.add_argument("--workers", type=int, default=1, help="流水线模式的工作线程数（默认1，避免TPM限流）")
     parser.add_argument("--delay", type=float, default=2.0, help="每次API调用后的暂停秒数（默认2.0，控制TPM速率）")
+    parser.add_argument("--include-no-tag", action="store_true",
+                        help="同时重试已标记为<无标签>的视频（默认跳过，不二次分析）")
 
     args = parser.parse_args()
 
@@ -173,7 +229,8 @@ def main():
     print(f"数据库: {db_path}")
 
     # 获取无标签的在线视频
-    videos = get_untagged_online_videos(conn, folder=args.folder)
+    videos = get_untagged_online_videos(conn, folder=args.folder,
+                                        include_no_tag=args.include_no_tag)
 
     print(f"在线且无标签的视频总数: {len(videos)}")
 

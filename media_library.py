@@ -60,6 +60,11 @@ import sys
 # import multiprocessing
 import logging
 from fast_smart_media_updater import run_fast_update, load_active_folders
+from sidecar_json_import import (
+    find_and_load_sidecar,
+    merge_nfo_with_sidecar,
+    normalize_javdb_link,
+)
 from utils import javsp_migration, javsp_copy
 from utils.file_utils import FileUtils
 from utils import video_rotate
@@ -1033,6 +1038,10 @@ class MediaLibrary:
                 ('idx_videos_source_folder', 'CREATE INDEX IF NOT EXISTS idx_videos_source_folder ON videos(source_folder)'),
                 ('idx_videos_stars', 'CREATE INDEX IF NOT EXISTS idx_videos_stars ON videos(stars)'),
                 ('idx_videos_year', 'CREATE INDEX IF NOT EXISTS idx_videos_year ON videos(year)'),
+                # 列表覆盖索引：只查展示列时不读缩略图 BLOB 页（3.7GB 库全表扫 14s → 0.03s）
+                ('idx_videos_list_cover', 'CREATE INDEX IF NOT EXISTS idx_videos_list_cover ON videos('
+                 'source_folder, id, file_path, file_name, file_size, title, stars, tags, '
+                 'duration, resolution, file_created_time, year)'),
             ]
             
             # 创建folders表的索引
@@ -1050,6 +1059,8 @@ class MediaLibrary:
                     ('idx_javdb_info_javdb_title', 'CREATE INDEX IF NOT EXISTS idx_javdb_info_javdb_title ON javdb_info(javdb_title)'),
                     ('idx_javdb_info_release_date', 'CREATE INDEX IF NOT EXISTS idx_javdb_info_release_date ON javdb_info(release_date)'),
                     ('idx_javdb_info_score', 'CREATE INDEX IF NOT EXISTS idx_javdb_info_score ON javdb_info(score)'),
+                    ('idx_javdb_info_list_cover', 'CREATE INDEX IF NOT EXISTS idx_javdb_info_list_cover ON javdb_info('
+                     'video_id, javdb_code, javdb_title, release_date, score)'),
                 ])
             
             # 检查actors相关表是否存在，如果存在则创建索引
@@ -1200,11 +1211,11 @@ class MediaLibrary:
         nas_frame.pack(fill=tk.X, pady=(0, 10))
         
         self.nas_filter = tk.StringVar(value="all")
-        ttk.Radiobutton(nas_frame, text="全部", variable=self.nas_filter, 
+        ttk.Radiobutton(nas_frame, text="全部", variable=self.nas_filter,
                        value="all", command=self.filter_videos).pack(anchor=tk.W, padx=5)
-        ttk.Radiobutton(nas_frame, text="在线", variable=self.nas_filter, 
+        ttk.Radiobutton(nas_frame, text="在线", variable=self.nas_filter,
                        value="online", command=self.filter_videos).pack(anchor=tk.W, padx=5)
-        ttk.Radiobutton(nas_frame, text="离线", variable=self.nas_filter, 
+        ttk.Radiobutton(nas_frame, text="离线", variable=self.nas_filter,
                        value="offline", command=self.filter_videos).pack(anchor=tk.W, padx=5)
         
         # 文件夹来源筛选
@@ -2245,27 +2256,17 @@ class MediaLibrary:
             return False
 
     def get_cached_video_online_status(self, video_id, file_path=None):
+        """按视频所属库根目录的挂载状态判断在线，不依赖逐视频快照。"""
         try:
-            if file_path:
-                folder_path = os.path.dirname(file_path)
-                if folder_path:
-                    folder_status = self.get_folder_online_status(folder_path)
-                    if folder_status is not None:
-                        return folder_status
-            self.cursor.execute("SELECT is_nas_online, source_folder, file_path FROM videos WHERE id = ?", (video_id,))
-            result = self.cursor.fetchone()
-            if result:
-                is_nas_online, source_folder, db_file_path = result
-                if is_nas_online is not None:
-                    return bool(is_nas_online)
-                folder_path = source_folder or (os.path.dirname(db_file_path) if db_file_path else None)
-                if folder_path:
-                    folder_status = self.get_folder_online_status(folder_path)
-                    if folder_status is not None:
-                        return folder_status
+            db_file_path = file_path
+            if not db_file_path:
+                self.cursor.execute("SELECT file_path FROM videos WHERE id = ?", (video_id,))
+                row = self.cursor.fetchone()
+                db_file_path = row[0] if row else None
+            return self.get_online_status_for_path(db_file_path)
         except Exception as e:
-            print(f"获取缓存在线状态失败: {e}")
-        return True
+            print(f"获取在线状态失败: {e}")
+            return True
     
     def check_nas_status(self, file_path):
         """检查NAS状态"""
@@ -2658,10 +2659,8 @@ class MediaLibrary:
             return
             
         file_path = self.current_video[1]
-        is_nas_online = self.current_video[13]
-        
-        if not is_nas_online:
-            messagebox.showwarning("警告", "NAS离线，无法生成封面")
+        if not self.get_online_status_for_path(file_path):
+            messagebox.showwarning("警告", "所在文件夹不在线，无法生成封面")
             return
             
         if not os.path.exists(file_path):
@@ -2797,14 +2796,17 @@ class MediaLibrary:
             
     def load_videos(self):
         """加载视频列表"""
-        # 清空现有数据
-        for item in self.video_tree.get_children():
-            self.video_tree.delete(item)
+        # 清空现有数据（批量删除，逐条 delete 在几万行时很慢）
+        children = self.video_tree.get_children()
+        if children:
+            self.video_tree.delete(*children)
             
         try:
             # 构建查询条件
             conditions = []
             params = []
+            # 在线状态以库根文件夹为粒度实时判断，列表筛选与"状态"列共用这一份结果
+            root_status = self.get_library_root_status()
             
             # 检查是否在筛选模式，如果是则添加搜索条件
             if getattr(self, 'is_filtering', False):
@@ -2835,56 +2837,13 @@ class MediaLibrary:
                     conditions.append("stars = ?")
                     params.append(star_filter)
                         
-                # NAS状态筛选 - 基于路径存在性判断
+                # NAS状态筛选 - 以库根文件夹为粒度实时判断
                 nas_filter = self.nas_filter.get()
-                if nas_filter == "online":
-                    # 获取所有视频的路径并检查是否存在（使用缓存）
-                    self.cursor.execute("SELECT DISTINCT source_folder FROM videos WHERE source_folder IS NOT NULL")
-                    all_video_folders = [row[0] for row in self.cursor.fetchall()]
-                    
-                    online_video_folders = []
-                    for folder_path in all_video_folders:
-                        if self.get_folder_online_status(folder_path):
-                            online_video_folders.append(folder_path)
-                    
-                    if online_video_folders:
-                        folder_conditions = []
-                        for folder_path in online_video_folders:
-                            if platform.system() == "Windows":
-                                folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                                normalized_folder = folder_path.replace("\\", "/")
-                                params.append(f"{normalized_folder}%")
-                            else:
-                                folder_conditions.append("v.source_folder LIKE ?")
-                                params.append(f"{folder_path}%")
-                        conditions.append(f"({' OR '.join(folder_conditions)})")
-                    else:
-                        # 如果没有在线文件夹，不显示任何视频
-                        conditions.append("1 = 0")
-                elif nas_filter == "offline":
-                    # 获取所有视频的路径并检查是否不存在（使用缓存）
-                    self.cursor.execute("SELECT DISTINCT source_folder FROM videos WHERE source_folder IS NOT NULL")
-                    all_video_folders = [row[0] for row in self.cursor.fetchall()]
-                    
-                    offline_video_folders = []
-                    for folder_path in all_video_folders:
-                        if not self.get_folder_online_status(folder_path):
-                            offline_video_folders.append(folder_path)
-                    
-                    if offline_video_folders:
-                        folder_conditions = []
-                        for folder_path in offline_video_folders:
-                            if platform.system() == "Windows":
-                                folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                                normalized_folder = folder_path.replace("\\", "/")
-                                params.append(f"{normalized_folder}%")
-                            else:
-                                folder_conditions.append("v.source_folder LIKE ?")
-                                params.append(f"{folder_path}%")
-                        conditions.append(f"({' OR '.join(folder_conditions)})")
-                    else:
-                        # 如果没有离线文件夹，不显示任何视频
-                        conditions.append("1 = 0")
+                if nas_filter in ("online", "offline"):
+                    online_roots, offline_roots = self.get_online_roots(root_status)
+                    self.append_root_filter(
+                        conditions, params,
+                        online_roots if nas_filter == "online" else offline_roots)
                     
                 # 文件夹来源筛选
                 selected_folder_indices = self.folder_listbox.curselection()
@@ -2906,38 +2865,13 @@ class MediaLibrary:
             # 设备和在线筛选逻辑
             current_device = self.get_current_device_name()
             
-            # 仅显示在线内容筛选
-            if hasattr(self, 'show_online_only') and self.show_online_only.get():
-                # 当勾选"仅显示在线"时，只显示路径存在的文件夹中的视频
-                # 获取所有激活的文件夹
-                self.cursor.execute("SELECT folder_path FROM folders WHERE is_active = 1")
-                all_folders = [row[0] for row in self.cursor.fetchall()]
-                
-                # 检查哪些文件夹路径实际存在
-                self.refresh_folder_online_cache_async()
-                online_folders = []
-                for folder_path in all_folders:
-                    folder_status = self.get_folder_online_status(folder_path)
-                    if folder_status:
-                        online_folders.append(folder_path)
-                
-                if online_folders:
-                    # 构建文件夹条件
-                    folder_conditions = []
-                    for folder_path in online_folders:
-                        if platform.system() == "Windows":
-                            folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                            normalized_folder = folder_path.replace("\\", "/")
-                            params.append(f"{normalized_folder}%")
-                        else:
-                            folder_conditions.append("v.source_folder LIKE ?")
-                            params.append(f"{folder_path}%")
-                    conditions.append(f"({' OR '.join(folder_conditions)})")
-                else:
-                    with self.folder_cache_lock:
-                        has_cache = bool(self.folder_online_cache)
-                    if has_cache:
-                        conditions.append("1 = 0")
+            # 在线范围筛选：NAS 单选取值优先，其次是"仅显示在线"复选框
+            if self.nas_filter.get() in ("online", "offline"):
+                pass  # 上面已按单选项按库根收窄
+            elif hasattr(self, 'show_online_only') and self.show_online_only.get():
+                # 勾选"仅显示在线"：只显示挂载中的库根目录下的视频
+                online_roots, _ = self.get_online_roots(root_status)
+                self.append_root_filter(conditions, params, online_roots)
             else:
                 # 不勾选时显示所有激活文件夹中的视频
                 if platform.system() == "Windows":
@@ -2967,7 +2901,7 @@ class MediaLibrary:
                     'stars': 'v.stars',
                     'tags': 'v.tags',
                     'size': 'v.file_size',
-                    'status': 'v.is_nas_online',
+                    'status': 'v.source_folder',  # 实际排序按库根在线状态特判
                     'duration': 'v.duration',
                     'resolution': 'v.resolution',
                     'file_created_time': 'v.file_created_time',
@@ -3010,9 +2944,19 @@ class MediaLibrary:
                                 WHERE va.video_id = v.id
                             ) {direction}"""
                 else:
-                    db_column = column_mapping.get(self.sort_column_name, 'v.title')
                     direction = "DESC" if self.sort_reverse else "ASC"
-                    order_clause = f"ORDER BY {db_column} {direction}"
+                    if self.sort_column_name == 'status':
+                        # 与列表显示一致：按所属库根是否在线分组排序
+                        online_roots, _ = self.get_online_roots(root_status)
+                        if online_roots:
+                            cases = " ".join("WHEN v.source_folder LIKE ? THEN 1" for _ in online_roots)
+                            order_clause = f"ORDER BY CASE {cases} ELSE 0 END {direction}"
+                            params.extend(f"{root_path}%" for root_path in online_roots)
+                        else:
+                            order_clause = f"ORDER BY v.source_folder {direction}"
+                    else:
+                        db_column = column_mapping.get(self.sort_column_name, 'v.title')
+                        order_clause = f"ORDER BY {db_column} {direction}"
             
             # 构建最终查询 - 使用LEFT JOIN连接javdb_info表，并使用子查询获取演员和标签信息
             if conditions:
@@ -3021,16 +2965,27 @@ class MediaLibrary:
                 where_clause = ""
             
             # 使用更高效的查询，一次性获取所有相关数据
+            index_hint = " INDEXED BY idx_videos_list_cover"
             query = f"""
                 SELECT 
-                    v.*,
+                    v.id, v.file_path, v.file_name, v.file_size, v.title, v.stars, v.tags,
+                    v.duration, v.resolution, v.file_created_time, v.source_folder, v.year,
                     j.javdb_code, j.javdb_title, j.release_date, j.score
-                FROM videos v 
+                FROM videos v{index_hint}
                 LEFT JOIN javdb_info j ON v.id = j.video_id
                 {where_clause}
                 {order_clause}
             """
-            self.cursor.execute(query, params)
+            # 列表只取展示需要的列，避开缩略图/封面 BLOB；
+            # 强制走 idx_videos_list_cover：过滤列和展示列都在索引内，
+            # 否则规划器会选 file_created_time 索引并逐行读大字段（冷启动 10s → 0.04s）
+            try:
+                self.cursor.execute(query, params)
+            except sqlite3.OperationalError as e:
+                if "no such index" in str(e).lower():
+                    self.cursor.execute(query.replace(index_hint, ""), params)
+                else:
+                    raise
             
             videos = self.cursor.fetchall()
             
@@ -3042,40 +2997,39 @@ class MediaLibrary:
                 source_folders = set()
                 video_ids = []
                 for video in videos:
-                    video_data = list(video)
-                    if len(video_data) >= 23:
-                        source_folder = video_data[21]
+                    if len(video) >= 11:
+                        source_folder = video[10]
                         if source_folder and source_folder not in folder_cache:
                             source_folders.add(source_folder)
-                    if len(video_data) >= 1:
-                        video_ids.append(video_data[0])
+                    if len(video) >= 1:
+                        video_ids.append(video[0])
                 
-                # 批量查询文件夹信息
+                # 库根归属在内存里做最长前缀匹配（folders 表很小，避免逐文件夹查询）
+                self.cursor.execute(
+                    "SELECT folder_path, is_active, device_name, folder_type FROM folders"
+                )
+                folder_rows = sorted(
+                    [r for r in self.cursor.fetchall() if r[0]],
+                    key=lambda r: len(r[0]), reverse=True
+                )
                 for folder in source_folders:
-                    self.cursor.execute(
-                        """
-                        SELECT folder_path, is_active, device_name, folder_type
-                        FROM folders
-                        WHERE ? LIKE folder_path || '%'
-                        ORDER BY LENGTH(folder_path) DESC
-                        LIMIT 1
-                        """,
-                        (folder,)
-                    )
-                    result = self.cursor.fetchone()
-                    if result:
-                        cached_status = self.get_folder_online_status(result[0]) if result[0] else None
-                        folder_cache[folder] = {
-                            'folder_path': result[0],
-                            'is_active': result[1],
-                            'device_name': result[2],
-                            'folder_type': result[3],
-                            'is_online': cached_status if result[0] else None
-                        }
+                    for row in folder_rows:
+                        root_path = row[0]
+                        if folder == root_path or folder.startswith(os.path.join(root_path, '')):
+                            folder_cache[folder] = {
+                                'folder_path': root_path,
+                                'is_active': row[1],
+                                'device_name': row[2],
+                                'folder_type': row[3],
+                                # 库根挂载状态已在 root_status 里算好，直接用
+                                'is_online': root_status.get(root_path)
+                            }
+                            break
                 
-                # 批量查询演员信息
-                if video_ids:
-                    placeholders = ','.join(['?' for _ in video_ids])
+                # 批量查询演员信息（分块，避免超过 SQL 变量上限）
+                for start in range(0, len(video_ids), 900):
+                    chunk = video_ids[start:start + 900]
+                    placeholders = ','.join(['?'] * len(chunk))
                     self.cursor.execute(
                         f"""
                         SELECT va.video_id, GROUP_CONCAT(a.name, ', ')
@@ -3084,14 +3038,15 @@ class MediaLibrary:
                         WHERE va.video_id IN ({placeholders})
                         GROUP BY va.video_id
                         """,
-                        video_ids
+                        chunk
                     )
                     for video_id, actors_str in self.cursor.fetchall():
                         actors_cache[video_id] = actors_str or ""
                 
-                # 批量查询JAVDB标签信息
-                if video_ids:
-                    placeholders = ','.join(['?' for _ in video_ids])
+                # 批量查询JAVDB标签信息（分块，避免超过 SQL 变量上限）
+                for start in range(0, len(video_ids), 900):
+                    chunk = video_ids[start:start + 900]
+                    placeholders = ','.join(['?'] * len(chunk))
                     self.cursor.execute(
                         f"""
                         SELECT j.video_id, GROUP_CONCAT(jt.tag_name, ', ')
@@ -3101,32 +3056,34 @@ class MediaLibrary:
                         WHERE j.video_id IN ({placeholders})
                         GROUP BY j.video_id
                         """,
-                        video_ids
+                        chunk
                     )
                     for video_id, tags_str in self.cursor.fetchall():
                         javdb_tags_cache[video_id] = tags_str or ""
-            
+
+            # 列顺序只算一次，避免每行重复排序配置
+            sorted_column_names = [
+                name for name, _ in sorted(self.column_config.items(), key=lambda x: x[1]['position'])
+            ]
+
             for video in videos:
                 # 安全解包，处理可能的字段数量不匹配
                 video_data = list(video)
-                while len(video_data) < 23:  # 确保有足够的字段
+                while len(video_data) < 16:  # 与上面的 SELECT 列数保持一致
                     video_data.append(None)
                 
-                video_id, file_path, file_name, file_size, _, title, description, genre, year, rating, stars, tags, nas_path, is_nas_online, created_at, updated_at, thumbnail_data, thumbnail_path, duration, resolution, file_created_time, source_folder, md5_hash, javdb_code, javdb_title, release_date, javdb_rating = video_data[:27]
+                video_id, file_path, file_name, file_size, title, stars, tags, duration, resolution, file_created_time, source_folder, year, javdb_code, javdb_title, release_date, javdb_rating = video_data[:16]
                 
                 # 格式化星级显示（实心/空心星星组合）
                 star_display = self.format_stars_display(stars)
                 size_display = self.format_file_size(file_size) if file_size else ""
                 
-                # 使用缓存的文件夹信息来确定在线状态
+                # 在线状态按所属库根目录判断；不在任何活跃库根下时以文件存在性兜底
                 is_online = None
                 if source_folder and source_folder in folder_cache:
-                    folder_info = folder_cache[source_folder]
-                    is_online = folder_info['is_online']
-                if is_online is None and is_nas_online is not None:
-                    is_online = bool(is_nas_online)
+                    is_online = folder_cache[source_folder]['is_online']
                 if is_online is None:
-                    is_online = False
+                    is_online = self.get_online_status_for_path(file_path, root_status)
                 status_display = "在线" if is_online else "离线"
                 
                 # 初始化标签显示
@@ -3245,7 +3202,6 @@ class MediaLibrary:
                             device_display = device_name if device_name and device_name != "Unknown" else "Unknown"
                 
                 # 根据列配置的位置顺序插入数据
-                sorted_columns = sorted(self.column_config.items(), key=lambda x: x[1]['position'])
                 values = []
                 
                 # 构建数据字典
@@ -3273,7 +3229,7 @@ class MediaLibrary:
                 }
                 
                 # 按照配置的位置顺序添加值
-                for col_name, _ in sorted_columns:
+                for col_name in sorted_column_names:
                     values.append(data_dict.get(col_name, ''))
                 
                 self.video_tree.insert('', 'end', values=values, tags=(video_id,))
@@ -4116,6 +4072,15 @@ class MediaLibrary:
         if not nfo_data:
             return False
 
+        # sidecar JSON（JavSP javsp-sidecar，仅JavDB抓取成功时存在）:
+        # 存在时以其数据补全/覆盖NFO字段（同字段冲突JSON优先），免二次访问JavDB
+        try:
+            sidecar_path, sidecar = find_and_load_sidecar(video_dir, base)
+            if sidecar:
+                nfo_data = merge_nfo_with_sidecar(nfo_data, sidecar)
+        except Exception as e:
+            print(f"读取sidecar JSON失败（忽略，仅用NFO）: {e}")
+
         # 可选读取图片
         fanart_path = os.path.join(video_dir, "fanart.jpg")
         poster_path = os.path.join(video_dir, "poster.jpg")
@@ -4162,87 +4127,129 @@ class MediaLibrary:
         if thumbnail_data:
             update_fields.append("thumbnail_data = COALESCE(?, thumbnail_data)")
             update_values.append(thumbnail_data)
+        # 评分：NFO/sidecar 的 rating 为10分制；videos.rating 按5分制入库（与 javdb_info.score 刻度一致）
+        score_val = None
+        try:
+            if nfo_data.get('rating'):
+                score_val = float(nfo_data['rating']) / 2.0
+        except (TypeError, ValueError):
+            score_val = None
+        if score_val is not None:
+            update_fields.append("rating = COALESCE(?, rating)")
+            update_values.append(score_val)
         if update_fields:
             update_values.append(video_id)
             sql = f"UPDATE videos SET {', '.join(update_fields)}, updated_at = datetime('now', 'localtime') WHERE id = ?"
             self.cursor.execute(sql, update_values)
 
-        # 更新/插入 javdb_info
+        # 更新/插入 javdb_info（有sidecar JSON时补全 url/时长/系列/封面/磁力列；
+        # rating 存10分制原值，score 按5分制入库——与网页抓取入库刻度一致）
         javdb_code = nfo_data.get('uniqueid') or nfo_data.get('code')
         javdb_title = nfo_data.get('javdb_title') or nfo_data.get('title')
         release_date = nfo_data.get('premiered')
         studio = nfo_data.get('studio')
         rating_text = nfo_data.get('rating')
-        score = None
-        try:
-            if rating_text:
-                score = float(rating_text)
-        except Exception:
-            score = None
+        javdb_url = nfo_data.get('javdb_url')
+        duration_val = nfo_data.get('duration')
+        series_val = nfo_data.get('series')
+        cover_url = nfo_data.get('cover_url')
+        magnet_json = None
+        if nfo_data.get('magnet_list'):
+            magnet_json = json.dumps(nfo_data['magnet_list'], ensure_ascii=False)
+        local_cover = poster_path if poster_path and os.path.isfile(poster_path) else None
 
-        if javdb_code or javdb_title or release_date or studio or rating_text or cover_image_data:
+        if javdb_code or javdb_title or release_date or studio or rating_text or cover_image_data or javdb_url:
             self.cursor.execute("SELECT id FROM javdb_info WHERE video_id = ?", (video_id,))
             existing = self.cursor.fetchone()
             if existing:
                 self.cursor.execute(
                     """
-                    UPDATE javdb_info SET 
+                    UPDATE javdb_info SET
                     javdb_code = COALESCE(NULLIF(?, ''), javdb_code),
+                    javdb_url = COALESCE(NULLIF(?, ''), javdb_url),
                     javdb_title = COALESCE(NULLIF(?, ''), javdb_title),
                     release_date = COALESCE(NULLIF(?, ''), release_date),
+                    duration = COALESCE(NULLIF(?, ''), duration),
                     studio = COALESCE(NULLIF(?, ''), studio),
+                    series = COALESCE(NULLIF(?, ''), series),
                     rating = COALESCE(NULLIF(?, ''), rating),
                     score = COALESCE(?, score),
+                    cover_url = COALESCE(NULLIF(?, ''), cover_url),
+                    local_cover_path = COALESCE(NULLIF(?, ''), local_cover_path),
+                    magnet_links = COALESCE(?, magnet_links),
                     cover_image_data = COALESCE(?, cover_image_data),
                     updated_at = datetime('now', 'localtime')
                     WHERE video_id = ?
                     """,
-                    (javdb_code or '', javdb_title or '', release_date or '', studio or '', rating_text or '', score, cover_image_data, video_id)
+                    (javdb_code or '', javdb_url or '', javdb_title or '', release_date or '', duration_val or '', studio or '', series_val or '', rating_text or '', score_val, cover_url or '', local_cover or '', magnet_json, cover_image_data, video_id)
                 )
             else:
                 self.cursor.execute(
                     """
-                    INSERT INTO javdb_info 
-                    (video_id, javdb_code, javdb_title, release_date, studio, rating, score, cover_image_data, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+                    INSERT INTO javdb_info
+                    (video_id, javdb_code, javdb_url, javdb_title, release_date, duration, studio, series, rating, score, cover_url, local_cover_path, magnet_links, cover_image_data, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
                     """,
-                    (video_id, javdb_code, javdb_title, release_date, studio, rating_text, score, cover_image_data)
+                    (video_id, javdb_code, javdb_url, javdb_title, release_date, duration_val, studio, series_val, rating_text, score_val, cover_url, local_cover, magnet_json, cover_image_data)
                 )
 
         self.cursor.execute("SELECT COUNT(*) FROM video_actors WHERE video_id = ?", (video_id,))
         row_cnt = self.cursor.fetchone()
         existing_actor_count = int(row_cnt[0]) if row_cnt else 0
-        if nfo_data.get('actors'):
-            for actor_name in nfo_data['actors']:
-                # 多策略匹配：精确name → name_traditional → name_common → aliases → 创建
+        if nfo_data.get('actor_entries') or nfo_data.get('actors'):
+            # sidecar 提供演员个人页链接时优先按 profile_url 匹配——
+            # 批量更新器的"已抓过"谓词依赖 profile_url LIKE '%javdb.com%'
+            entries = nfo_data.get('actor_entries') or [{'name': n, 'link': None} for n in nfo_data['actors']]
+            for entry in entries:
+                actor_name = (entry.get('name') or '').strip()
+                if not actor_name:
+                    continue
+                actor_link = normalize_javdb_link(entry.get('link'))
                 actor_id = None
-                self.cursor.execute("SELECT id FROM actors WHERE name = ?", (actor_name,))
-                row_a = self.cursor.fetchone()
-                if row_a:
-                    actor_id = row_a[0]
-                if not actor_id:
-                    self.cursor.execute("SELECT id FROM actors WHERE name_traditional = ?", (actor_name,))
+                existing_profile = ''
+                if actor_link:
+                    self.cursor.execute("SELECT id, profile_url FROM actors WHERE profile_url = ?", (actor_link,))
                     row_a = self.cursor.fetchone()
-                    if row_a: actor_id = row_a[0]
+                    if row_a:
+                        actor_id = row_a[0]
                 if not actor_id:
-                    self.cursor.execute("SELECT id FROM actors WHERE name_common = ?", (actor_name,))
+                    # 多策略匹配：精确name → name_traditional → name_common → aliases → 创建
+                    for col in ('name', 'name_traditional', 'name_common'):
+                        self.cursor.execute(f"SELECT id, profile_url FROM actors WHERE {col} = ?", (actor_name,))
+                        row_a = self.cursor.fetchone()
+                        if row_a:
+                            actor_id = row_a[0]
+                            existing_profile = (row_a[1] or '').strip()
+                            break
+                if not actor_id:
+                    self.cursor.execute("SELECT id, profile_url FROM actors WHERE aliases LIKE ?", (f'%{actor_name}%',))
                     row_a = self.cursor.fetchone()
-                    if row_a: actor_id = row_a[0]
+                    if row_a:
+                        actor_id = row_a[0]
+                        existing_profile = (row_a[1] or '').strip()
                 if not actor_id:
-                    self.cursor.execute("SELECT id FROM actors WHERE aliases LIKE ?", (f'%{actor_name}%',))
-                    row_a = self.cursor.fetchone()
-                    if row_a: actor_id = row_a[0]
-                if not actor_id:
-                    self.cursor.execute("INSERT OR IGNORE INTO actors (name) VALUES (?)", (actor_name,))
-                    self.cursor.execute("SELECT id FROM actors WHERE name = ?", (actor_name,))
+                    self.cursor.execute(
+                        """
+                        INSERT OR IGNORE INTO actors (name, profile_url, created_at, updated_at)
+                        VALUES (?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+                        """,
+                        (actor_name, actor_link or '')
+                    )
+                    self.cursor.execute("SELECT id, profile_url FROM actors WHERE name = ?", (actor_name,))
                     row_a = self.cursor.fetchone()
                     if row_a:
                         actor_id = row_a[0]
                         unmatched_actors.append(actor_name)
+                elif actor_link and not existing_profile:
+                    # 按名字匹配到的老演员补全个人页链接
+                    self.cursor.execute(
+                        "UPDATE actors SET profile_url = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
+                        (actor_link, actor_id)
+                    )
                 if actor_id:
                     self.cursor.execute(
                         """
-                        INSERT OR IGNORE INTO video_actors (video_id, actor_id) 
+                        INSERT OR IGNORE INTO video_actors (video_id, actor_id)
                         VALUES (?, ?)
                         """,
                         (video_id, actor_id)
@@ -5669,7 +5676,6 @@ class MediaLibrary:
                                 FROM videos 
                                 WHERE id IN ({video_ids_str})
                                 AND (thumbnail_data IS NULL OR thumbnail_data = '' OR length(thumbnail_data) = 0) 
-                                AND is_nas_online = 1
                                 AND (
                                     LOWER(COALESCE(file_path, '')) LIKE '%.mp4' OR LOWER(COALESCE(file_name, '')) LIKE '%.mp4' OR
                                     LOWER(COALESCE(file_path, '')) LIKE '%.avi' OR LOWER(COALESCE(file_name, '')) LIKE '%.avi' OR
@@ -5693,7 +5699,6 @@ class MediaLibrary:
                                 SELECT id, file_path, file_name, is_nas_online, thumbnail_data 
                                 FROM videos 
                                 WHERE id IN ({video_ids_str})
-                                AND is_nas_online = 1
                                 AND (
                                     LOWER(COALESCE(file_path, '')) LIKE '%.mp4' OR LOWER(COALESCE(file_name, '')) LIKE '%.mp4' OR
                                     LOWER(COALESCE(file_path, '')) LIKE '%.avi' OR LOWER(COALESCE(file_name, '')) LIKE '%.avi' OR
@@ -5751,61 +5756,13 @@ class MediaLibrary:
                                 conditions.append("v.stars = ?")
                                 query_params.append(star_filter)
                                 
-                            # NAS状态筛选
+                            # NAS状态筛选 - 以库根文件夹为粒度实时判断
                             nas_filter = self.nas_filter.get()
-                            if nas_filter == "online":
-                                self.cursor.execute("SELECT DISTINCT source_folder FROM videos WHERE source_folder IS NOT NULL")
-                                all_video_folders = [row[0] for row in self.cursor.fetchall()]
-                                
-                                online_video_folders = []
-                                if platform.system() == "Windows":
-                                    self.refresh_folder_online_cache_async()
-                                    with self.folder_cache_lock:
-                                        cached_status = dict(self.folder_online_cache)
-                                    if cached_status:
-                                        for folder_path in all_video_folders:
-                                            if folder_path and cached_status.get(folder_path):
-                                                online_video_folders.append(folder_path)
-                                    else:
-                                        online_video_folders = [p for p in all_video_folders if p]
-                                else:
-                                    for folder_path in all_video_folders:
-                                        if os.path.exists(folder_path) and os.path.isdir(folder_path):
-                                            online_video_folders.append(folder_path)
-                                
-                                if online_video_folders:
-                                    folder_conditions = []
-                                    for folder_path in online_video_folders:
-                                        if platform.system() == "Windows":
-                                            folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                                            query_params.append(f"{folder_path.replace('\\\\', '/')}%")
-                                        else:
-                                            folder_conditions.append("v.source_folder LIKE ?")
-                                            query_params.append(f"{folder_path}%")
-                                    conditions.append(f"({' OR '.join(folder_conditions)})")
-                                else:
-                                    conditions.append("1 = 0")
-                            elif nas_filter == "offline":
-                                self.cursor.execute("SELECT DISTINCT source_folder FROM videos WHERE source_folder IS NOT NULL")
-                                all_video_folders = [row[0] for row in self.cursor.fetchall()]
-                                
-                                offline_video_folders = []
-                                for folder_path in all_video_folders:
-                                    if not self.get_folder_online_status(folder_path):
-                                        offline_video_folders.append(folder_path)
-                                
-                                if offline_video_folders:
-                                    folder_conditions = []
-                                    for folder_path in offline_video_folders:
-                                        if platform.system() == "Windows":
-                                            folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                                            query_params.append(f"{folder_path.replace('\\\\', '/')}%")
-                                        else:
-                                            folder_conditions.append("v.source_folder LIKE ?")
-                                            query_params.append(f"{folder_path}%")
-                                    conditions.append(f"({' OR '.join(folder_conditions)})")
-                                else:
-                                    conditions.append("1 = 0")
+                            if nas_filter in ("online", "offline"):
+                                online_roots, offline_roots = self.get_online_roots()
+                                self.append_root_filter(
+                                    conditions, query_params,
+                                    online_roots if nas_filter == "online" else offline_roots)
                                     
                             # 文件夹来源筛选
                             selected_folder_indices = self.folder_listbox.curselection()
@@ -5824,8 +5781,7 @@ class MediaLibrary:
                                             query_params.append(f"{folder_path}%")
                                             query_params.append(f"{folder_path}%")
                         
-                        # 添加基本条件：在线状态和文件格式
-                        conditions.append("(v.is_nas_online = 1 OR v.is_nas_online IS NULL)")
+                        # 添加基本条件：文件格式
                         conditions.append("""
                             (
                                 LOWER(COALESCE(v.file_path, '')) LIKE '%.mp4' OR LOWER(COALESCE(v.file_name, '')) LIKE '%.mp4' OR
@@ -5844,31 +5800,12 @@ class MediaLibrary:
                             )
                         """)
                         
-                        # 添加仅显示在线内容筛选
-                        if hasattr(self, 'show_online_only') and self.show_online_only.get():
-                            self.cursor.execute("SELECT folder_path FROM folders WHERE is_active = 1")
-                            all_folders = [row[0] for row in self.cursor.fetchall()]
-                            
-                            online_folders = []
-                            for folder_path in all_folders:
-                                if self.get_folder_online_status(folder_path):
-                                    online_folders.append(folder_path)
-                            
-                            if online_folders:
-                                folder_conditions = []
-                                for folder_path in online_folders:
-                                    if platform.system() == "Windows":
-                                        folder_conditions.append("(REPLACE(v.source_folder, CHAR(92), '/') LIKE ? OR REPLACE(v.file_path, CHAR(92), '/') LIKE ?)")
-                                        normalized_folder = folder_path.replace('\\\\', '/')
-                                        query_params.append(f"{normalized_folder}%")
-                                        query_params.append(f"{normalized_folder}%")
-                                    else:
-                                        folder_conditions.append("(v.source_folder LIKE ? OR v.file_path LIKE ?)")
-                                        query_params.append(f"{folder_path}%")
-                                        query_params.append(f"{folder_path}%")
-                                conditions.append(f"({' OR '.join(folder_conditions)})")
-                            else:
-                                conditions.append("1 = 0")
+                        # 在线范围筛选：NAS 单选取值优先，其次是"仅显示在线"复选框
+                        if self.nas_filter.get() in ("online", "offline"):
+                            pass  # 上面已按单选项按库根收窄
+                        elif hasattr(self, 'show_online_only') and self.show_online_only.get():
+                            online_roots, _ = self.get_online_roots()
+                            self.append_root_filter(conditions, query_params, online_roots)
                         else:
                             if platform.system() == "Windows":
                                 conditions.append("EXISTS (SELECT 1 FROM folders f WHERE f.is_active = 1 AND (REPLACE(v.source_folder, CHAR(92), '/') LIKE REPLACE(f.folder_path, CHAR(92), '/') || '%' OR REPLACE(v.file_path, CHAR(92), '/') LIKE REPLACE(f.folder_path, CHAR(92), '/') || '%'))")
@@ -6742,7 +6679,72 @@ class MediaLibrary:
             threading.Thread(target=_worker, args=(all_folders,), daemon=True).start()
         except Exception:
             self.cache_refresh_in_progress = False
-    
+
+    def get_library_root_status(self):
+        """返回 {活跃库根目录: 是否在线}。
+
+        在线状态以文件夹为粒度实时判断（folders 表 + 挂载检测是唯一事实来源），
+        不再依赖 videos.is_nas_online 这份逐视频快照。
+        """
+        self.cursor.execute("SELECT folder_path FROM folders WHERE is_active = 1")
+        roots = [row[0] for row in self.cursor.fetchall() if row[0]]
+        root_status = {}
+        if platform.system() == "Windows":
+            # 网络盘 stat 可能阻塞，沿用异步缓存；缓存未就绪时先按在线处理
+            self.refresh_folder_online_cache_async()
+            with self.folder_cache_lock:
+                cached = dict(self.folder_online_cache)
+            for root_path in roots:
+                root_status[root_path] = bool(cached.get(root_path, True))
+        else:
+            for root_path in roots:
+                root_status[root_path] = bool(os.path.exists(root_path) and os.path.isdir(root_path))
+        return root_status
+
+    def get_online_roots(self, root_status=None):
+        """返回 (在线库根目录列表, 离线库根目录列表)。"""
+        if root_status is None:
+            root_status = self.get_library_root_status()
+        return ([r for r, ok in root_status.items() if ok],
+                [r for r, ok in root_status.items() if not ok])
+
+    def append_root_filter(self, conditions, params, roots):
+        """把库根目录列表转成 WHERE 条件：只保留挂在这些目录下的视频。"""
+        if not roots:
+            conditions.append("1 = 0")
+            return
+        root_conditions = []
+        for root_path in roots:
+            if platform.system() == "Windows":
+                normalized = root_path.replace("\\", "/").rstrip("/")
+                root_conditions.append(
+                    "(REPLACE(v.source_folder, CHAR(92), '/') = ? "
+                    "OR REPLACE(v.source_folder, CHAR(92), '/') LIKE ?)")
+                params.extend([normalized, normalized + "/%"])
+            else:
+                normalized = root_path.rstrip("/")
+                root_conditions.append("(v.source_folder = ? OR v.source_folder LIKE ?)")
+                params.extend([normalized, normalized + "/%"])
+        conditions.append(f"({' OR '.join(root_conditions)})")
+
+    def get_online_status_for_path(self, file_path, root_status=None):
+        """按视频所属库根目录判断在线状态（最长前缀匹配），不依赖逐视频快照。
+
+        文件不在任何活跃库根目录下时，回退到文件本身是否存在。
+        """
+        if not file_path:
+            return False
+        if root_status is None:
+            root_status = self.get_library_root_status()
+        matched_root = None
+        for root_path in root_status:
+            if file_path == root_path or file_path.startswith(os.path.join(root_path, '')):
+                if matched_root is None or len(root_path) > len(matched_root):
+                    matched_root = root_path
+        if matched_root is not None:
+            return root_status[matched_root]
+        return os.path.exists(file_path) and os.path.isfile(file_path)
+
     def format_folder_display_name(self, folder_path):
         """格式化文件夹显示名称 - 显示足够信息以区分重名文件夹"""
         folder_name = os.path.basename(folder_path)
@@ -8718,6 +8720,19 @@ class MediaLibrary:
             print(f"读取JAVDB标签失败(video_id={video_id}): {e}")
         return tags
 
+    def _save_description_if_empty(self, video_id, description):
+        """仅当现有简介为空时写入，避免覆盖人工/旧版结果。返回是否实际写入。"""
+        description = (description or '').strip()
+        if not description:
+            return False
+        self.cursor.execute(
+            "UPDATE videos SET description = ?, updated_at = datetime('now', 'localtime') "
+            "WHERE id = ? AND (description IS NULL OR TRIM(description) = '')",
+            (description, video_id)
+        )
+        self.conn.commit()
+        return self.cursor.rowcount > 0
+
     def run_video_content_analyzer(self, video_paths):
         """运行视频内容分析器处理指定文件"""
         try:
@@ -8750,8 +8765,11 @@ class MediaLibrary:
                                 continue
                             
                             generated_tags = analysis_result['generated_tags']
+                            description = (analysis_result.get('description') or '').strip()
                             print(f"   ✓ 分析完成")
                             print(f"   生成标签：{', '.join(generated_tags) if generated_tags else '无'}")
+                            if description:
+                                print(f"   简介：{description[:80]}...")
                             
                             # 查找视频记录
                             self.cursor.execute("SELECT id, tags FROM videos WHERE file_path = ?", (video_path,))
@@ -8764,8 +8782,8 @@ class MediaLibrary:
                             video_id, existing_tags = video_record
                             print(f"   现有标签：{existing_tags or '无'}")
 
-                            # 更新标签：清空旧的自动标签，重建为「JAVDB标签 ∪ 新生成标签」
-                            # 说明：JAVDB标签数据不动（独立表），此处只从关联表读取后并入 videos.tags
+                            # 更新标签与简介：标签重建为「JAVDB标签 ∪ 新生成标签」，
+                            # 简介取自分析文本的结构化段落（旧版行为，新版此前丢失）
                             if generated_tags:
                                 # 从javdb关联表读取该视频的JAVDB标签（权威来源）
                                 javdb_tag_set = self.get_javdb_tags_for_video(video_id)
@@ -8781,7 +8799,16 @@ class MediaLibrary:
                                 self.conn.commit()
 
                                 print(f"   ✓ 标签已更新: {final_tags}")
+                                if self._save_description_if_empty(video_id, description):
+                                    print(f"   ✓ 简介已写入")
+                                elif description:
+                                    print(f"   - 已有简介，未覆盖")
                                 processed += 1
+                            elif self._save_description_if_empty(video_id, description):
+                                print(f"   ✓ 简介已写入（未生成标签）")
+                                processed += 1
+                            elif description:
+                                print(f"   - 已有简介，未覆盖")
                             else:
                                 print(f"   - 未生成新标签")
                                 
@@ -8857,8 +8884,11 @@ class MediaLibrary:
                                 continue
                             
                             generated_tags = analysis_result['generated_tags']
+                            description = (analysis_result.get('description') or '').strip()
                             print(f"   ✓ 分析完成")
                             print(f"   生成标签：{', '.join(generated_tags) if generated_tags else '无'}")
+                            if description:
+                                print(f"   简介：{description[:80]}...")
                             
                             self.cursor.execute("SELECT id, tags FROM videos WHERE file_path = ?", (video_path,))
                             video_record = self.cursor.fetchone()
@@ -8884,6 +8914,14 @@ class MediaLibrary:
                                 self.conn.commit()
 
                                 print(f"   ✓ 标签已更新: {final_tags}")
+                                if self._save_description_if_empty(video_id, description):
+                                    print(f"   ✓ 简介已写入")
+                                elif description:
+                                    print(f"   - 已有简介，未覆盖")
+                            elif self._save_description_if_empty(video_id, description):
+                                print(f"   ✓ 简介已写入（未生成标签）")
+                            elif description:
+                                print(f"   - 已有简介，未覆盖")
                             else:
                                 print(f"   - 未生成新标签")
                             
@@ -9101,10 +9139,12 @@ class MediaLibrary:
                                 continue
                             
                             generated_tags = analysis_result.get('generated_tags', [])
+                            description = (analysis_result.get('description') or '').strip()
                             
                             if analysis_result.get('no_tag'):
                                 self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", ('<无标签>', video_id))
                                 self.conn.commit()
+                                self._save_description_if_empty(video_id, description)
                                 print(f"标记为<无标签>: {current_file}")
                                 processed += 1
                                 progress_num = processed + failed
@@ -9118,6 +9158,7 @@ class MediaLibrary:
                                 tags_str = ', '.join(sorted(all_tags))
                                 self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (tags_str, video_id))
                                 self.conn.commit()
+                                self._save_description_if_empty(video_id, description)
 
                                 print(f"已更新标签: {current_file} - {', '.join(generated_tags)}")
                                 updated += 1
@@ -9126,6 +9167,16 @@ class MediaLibrary:
                                 retry_mark = " (重试成功)" if analysis_result.get('retry_used') else ""
                                 tag_info = f" ({', '.join(generated_tags[:3])}{'...' if len(generated_tags) > 3 else ''}){retry_mark}"
                                 progress_window.update_progress(progress_num, f"已完成: {current_file}{tag_info}", success=True)
+                            elif self._save_description_if_empty(video_id, description):
+                                print(f"已写入简介（未生成标签）: {current_file}")
+                                updated += 1
+                                processed += 1
+                                progress_num = processed + failed
+                                progress_window.update_progress(progress_num, f"已完成: {current_file} (仅简介)", success=True)
+                            elif description:
+                                processed += 1
+                                progress_num = processed + failed
+                                progress_window.update_progress(progress_num, f"已完成: {current_file} (已有简介，未覆盖)", success=True)
                             else:
                                 processed += 1
                                 progress_num = processed + failed
@@ -10728,43 +10779,11 @@ class MediaLibrary:
                     conditions.append("stars = ?")
                     params.append(star_filter)
                     
-                # NAS状态筛选 - 只获取在线的
+                # NAS状态筛选 - 只获取在线的（以库根文件夹为粒度实时判断）
                 nas_filter = self.nas_filter.get()
                 if nas_filter == "online":
-                    # 获取所有视频的路径并检查是否存在
-                    self.cursor.execute("SELECT DISTINCT source_folder FROM videos WHERE source_folder IS NOT NULL")
-                    all_video_folders = [row[0] for row in self.cursor.fetchall()]
-                    
-                    online_video_folders = []
-                    if platform.system() == "Windows":
-                        self.refresh_folder_online_cache_async()
-                        with self.folder_cache_lock:
-                            cached_status = dict(self.folder_online_cache)
-                        if cached_status:
-                            for folder_path in all_video_folders:
-                                if folder_path and cached_status.get(folder_path):
-                                    online_video_folders.append(folder_path)
-                        else:
-                            online_video_folders = [p for p in all_video_folders if p]
-                    else:
-                        for folder_path in all_video_folders:
-                            if os.path.exists(folder_path) and os.path.isdir(folder_path):
-                                online_video_folders.append(folder_path)
-                    
-                    if online_video_folders:
-                        folder_conditions = []
-                        for folder_path in online_video_folders:
-                            if platform.system() == "Windows":
-                                folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                                normalized_folder = folder_path.replace("\\", "/")
-                                params.append(f"{normalized_folder}%")
-                            else:
-                                folder_conditions.append("v.source_folder LIKE ?")
-                                params.append(f"{folder_path}%")
-                        conditions.append(f"({' OR '.join(folder_conditions)})")
-                    else:
-                        # 如果没有在线文件夹，返回空列表
-                        return []
+                    online_roots, _ = self.get_online_roots()
+                    self.append_root_filter(conditions, params, online_roots)
                 elif nas_filter == "offline":
                     # 如果筛选离线文件，返回空列表（因为我们只要在线的）
                     return []
@@ -10786,43 +10805,15 @@ class MediaLibrary:
                                 params.append(f"{folder_path}%")
                                 params.append(f"{folder_path}%")
             
-            # 仅显示在线内容筛选
-            if hasattr(self, 'show_online_only') and self.show_online_only.get():
-                # 获取所有激活的文件夹
-                self.cursor.execute("SELECT folder_path FROM folders WHERE is_active = 1")
-                all_folders = [row[0] for row in self.cursor.fetchall()]
-                
-                # 检查哪些文件夹路径实际存在
-                online_folders = []
-                if platform.system() == "Windows":
-                    self.refresh_folder_online_cache_async()
-                    with self.folder_cache_lock:
-                        cached_status = dict(self.folder_online_cache)
-                    if cached_status:
-                        for folder_path in all_folders:
-                            if folder_path and cached_status.get(folder_path):
-                                online_folders.append(folder_path)
-                    else:
-                        online_folders = [p for p in all_folders if p]
+            # 在线范围筛选：NAS 单选取值优先，其次是"仅显示在线"复选框
+            if self.nas_filter.get() in ("online", "offline"):
+                pass  # 上面已按单选项按库根收窄
+            elif hasattr(self, 'show_online_only') and self.show_online_only.get():
+                online_roots, _ = self.get_online_roots()
+                if online_roots:
+                    self.append_root_filter(conditions, params, online_roots)
                 else:
-                    for folder_path in all_folders:
-                        if os.path.exists(folder_path) and os.path.isdir(folder_path):
-                            online_folders.append(folder_path)
-                
-                if online_folders:
-                    folder_conditions = []
-                    for folder_path in online_folders:
-                        if platform.system() == "Windows":
-                            folder_conditions.append("REPLACE(v.source_folder, CHAR(92), '/') LIKE ?")
-                            normalized_folder = folder_path.replace("\\", "/")
-                            params.append(f"{normalized_folder}%")
-                        else:
-                            folder_conditions.append("v.source_folder LIKE ?")
-                            params.append(f"{folder_path}%")
-                    conditions.append(f"({' OR '.join(folder_conditions)})")
-                else:
-                    if platform.system() != "Windows":
-                        return []
+                    return []
             else:
                 # 不勾选时显示所有激活文件夹中的视频
                 if platform.system() == "Windows":
@@ -10932,212 +10923,17 @@ class MediaLibrary:
             messagebox.showerror("错误", "文件名清理失败")
     
     def import_nfo_from_context(self, video_id, video_path):
-        """从右键菜单导入NFO文件"""
+        """从右键菜单导入NFO文件（复用 auto_import_nfo_for_video，sidecar JSON存在时优先其数据）"""
         try:
-            # 获取视频文件所在目录
-            video_dir = os.path.dirname(video_path)
-            
-            # 检查必需的文件是否存在
-            fanart_path = os.path.join(video_dir, "fanart.jpg")
-            poster_path = os.path.join(video_dir, "poster.jpg")
-            nfo_path = os.path.join(video_dir, "movie.nfo")
-            
-            missing_files = []
-            if not os.path.exists(fanart_path):
-                missing_files.append("fanart.jpg")
-            if not os.path.exists(poster_path):
-                missing_files.append("poster.jpg")
-            if not os.path.exists(nfo_path):
-                missing_files.append("movie.nfo")
-            
-            if missing_files:
-                messagebox.showwarning("文件缺失", f"以下文件不存在，无法导入NFO：\n{', '.join(missing_files)}")
-                return
-            
-            # 读取NFO文件内容
-            nfo_data = self.parse_nfo_file(nfo_path)
-            if not nfo_data:
-                messagebox.showerror("错误", "无法解析NFO文件")
-                return
-            
-            # 读取fanart.jpg作为缩略图
-            thumbnail_data = None
-            try:
-                with open(fanart_path, 'rb') as f:
-                    thumbnail_data = f.read()
-            except Exception as e:
-                print(f"读取fanart.jpg失败: {e}")
-            
-            # 更新videos表的基本信息
-            video_update_fields = []
-            video_update_values = []
-            
-            # 确保标题包含番号
-            title_val = nfo_data.get('title') or nfo_data.get('javdb_title')
-            if title_val:
-                # 如果标题中不包含番号，则将番号添加到标题前面
-                code_val = nfo_data.get('code') or nfo_data.get('uniqueid')
-                if code_val and not title_val.startswith(code_val):
-                    # 检查标题是否已包含番号（不区分大小写）
-                    if code_val.lower() not in title_val.lower():
-                        title_val = f"{code_val} {title_val}"
-                
-                video_update_fields.append("title = COALESCE(NULLIF(?, ''), title)")
-                video_update_values.append(title_val)
-            
-            if nfo_data.get('plot'):
-                video_update_fields.append("description = COALESCE(NULLIF(?, ''), description)")
-                video_update_values.append(nfo_data['plot'])
-            
-            if nfo_data.get('year'):
-                video_update_fields.append("year = COALESCE(NULLIF(?, ''), year)")
-                video_update_values.append(nfo_data['year'])
-            
-            if nfo_data.get('genre'):
-                video_update_fields.append("genre = COALESCE(NULLIF(?, ''), genre)")
-                video_update_values.append(nfo_data['genre'])
-            
-            # 封面图片（fanart.jpg作为缩略图）
-            if thumbnail_data:
-                video_update_fields.append("thumbnail_data = COALESCE(?, thumbnail_data)")
-                video_update_values.append(thumbnail_data)
-            
-            # 更新videos表
-            if video_update_fields:
-                video_update_fields.append("updated_at = datetime('now', 'localtime')")
-                video_update_values.append(video_id)
-                sql = f"UPDATE videos SET {', '.join(video_update_fields)} WHERE id = ?"
-                self.cursor.execute(sql, video_update_values)
-            
-            # 将NFO数据存储到javdb_info表
-            javdb_code = nfo_data.get('uniqueid') or nfo_data.get('code')
-            if javdb_code:
-                # 检查是否已存在javdb_info记录
-                self.cursor.execute("SELECT id FROM javdb_info WHERE video_id = ?", (video_id,))
-                existing_record = self.cursor.fetchone()
-                
-                # 准备javdb_info数据
-                javdb_title = nfo_data.get('javdb_title') or nfo_data.get('title')
-                release_date = nfo_data.get('premiered')
-                studio = nfo_data.get('studio')
-                rating_text = nfo_data.get('rating')
-                score = None
-                
-                # 转换评分
-                if rating_text:
-                    try:
-                        score = float(rating_text)
-                    except ValueError:
-                        pass
-                
-                # 读取poster.jpg作为封面
-                cover_image_data = None
-                try:
-                    with open(poster_path, 'rb') as f:
-                        cover_image_data = f.read()
-                except Exception as e:
-                    print(f"读取poster.jpg失败: {e}")
-                
-                if existing_record:
-                    # 更新现有记录
-                    self.cursor.execute("""
-                        UPDATE javdb_info SET 
-                        javdb_code = COALESCE(NULLIF(?, ''), javdb_code),
-                        javdb_title = COALESCE(NULLIF(?, ''), javdb_title),
-                        release_date = COALESCE(NULLIF(?, ''), release_date),
-                        studio = COALESCE(NULLIF(?, ''), studio),
-                        rating = COALESCE(NULLIF(?, ''), rating),
-                        score = COALESCE(?, score),
-                        cover_image_data = COALESCE(?, cover_image_data),
-                        updated_at = datetime('now', 'localtime')
-                        WHERE video_id = ?
-                    """, (javdb_code or '', javdb_title or '', release_date or '', studio or '', rating_text or '', score, cover_image_data, video_id))
-                else:
-                    # 插入新记录
-                    self.cursor.execute("""
-                        INSERT INTO javdb_info 
-                        (video_id, javdb_code, javdb_title, release_date, studio, rating, score, cover_image_data, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-                    """, (video_id, javdb_code, javdb_title, release_date, studio, rating_text, score, cover_image_data))
-                
-                existing_actor_count = 0
-                try:
-                    self.cursor.execute("SELECT COUNT(*) FROM video_actors WHERE video_id = ?", (video_id,))
-                    row_cnt = self.cursor.fetchone()
-                    if row_cnt:
-                        existing_actor_count = int(row_cnt[0])
-                except Exception:
-                    existing_actor_count = 0
-                if nfo_data.get('actors'):
-                    for actor_name in nfo_data['actors']:
-                        self.cursor.execute("INSERT OR IGNORE INTO actors (name) VALUES (?)", (actor_name,))
-                        self.cursor.execute("SELECT id FROM actors WHERE name = ?", (actor_name,))
-                        actor_id = self.cursor.fetchone()[0]
-                        self.cursor.execute("""
-                            INSERT OR IGNORE INTO video_actors (video_id, actor_id) 
-                            VALUES (?, ?)
-                        """, (video_id, actor_id))
-                elif existing_actor_count == 0:
-                    full_title = nfo_data.get('title')
-                    code_val = (nfo_data.get('code') or '').lower()
-                    candidate = None
-                    if full_title and ' ' in full_title:
-                        last_token = full_title.rsplit(' ', 1)[-1].strip()
-                        if last_token:
-                            has_cjk = any('\u4e00' <= ch <= '\u9fff' for ch in last_token)
-                            limit = 5 if has_cjk else 10
-                            if len(last_token) <= limit and last_token.lower() != code_val:
-                                candidate = last_token
-                    if candidate:
-                        self.cursor.execute("INSERT OR IGNORE INTO actors (name) VALUES (?)", (candidate,))
-                        self.cursor.execute("SELECT id FROM actors WHERE name = ?", (candidate,))
-                        r = self.cursor.fetchone()
-                        if r:
-                            self.cursor.execute("""
-                                INSERT OR IGNORE INTO video_actors (video_id, actor_id)
-                                VALUES (?, ?)
-                            """, (video_id, r[0]))
-                
-                # 处理标签信息
-                if nfo_data.get('tags'):
-                    # 获取javdb_info记录ID
-                    self.cursor.execute("SELECT id FROM javdb_info WHERE video_id = ?", (video_id,))
-                    javdb_info_id = self.cursor.fetchone()[0]
-                    
-                    for tag_name in nfo_data['tags']:
-                        # 插入或获取标签ID
-                        self.cursor.execute("INSERT OR IGNORE INTO javdb_tags (tag_name) VALUES (?)", (tag_name,))
-                        self.cursor.execute("SELECT id FROM javdb_tags WHERE tag_name = ?", (tag_name,))
-                        tag_id = self.cursor.fetchone()[0]
-                        
-                        # 关联javdb_info和标签
-                        self.cursor.execute("""
-                            INSERT OR IGNORE INTO javdb_info_tags (javdb_info_id, tag_id) 
-                            VALUES (?, ?)
-                        """, (javdb_info_id, tag_id))
-            
-            self.conn.commit()
-            
-            # 刷新视频列表
-            self.load_videos()
-            
-            imported_info = []
-            if nfo_data.get('title'):
-                imported_info.append(f"标题: {nfo_data['title']}")
-            if nfo_data.get('year'):
-                imported_info.append(f"年份: {nfo_data['year']}")
-            if nfo_data.get('genre'):
-                imported_info.append(f"类型: {nfo_data['genre']}")
-            if nfo_data.get('rating'):
-                imported_info.append(f"评分: {nfo_data['rating']}")
-            if thumbnail_data:
-                imported_info.append("缩略图: fanart.jpg")
-            
-            messagebox.showinfo("导入成功", f"NFO数据导入完成！\n\n导入的信息：\n{chr(10).join(imported_info)}")
-            
+            ok = self.auto_import_nfo_for_video(video_id)
+            if ok:
+                self.load_videos()
+                messagebox.showinfo("导入成功", "NFO数据导入完成！")
+            else:
+                messagebox.showwarning("未导入", "未找到可导入的NFO/sidecar JSON，或视频文件不在线")
         except Exception as e:
             messagebox.showerror("错误", f"导入NFO失败: {str(e)}")
-    
+
     def parse_nfo_file(self, nfo_path):
         """解析NFO文件"""
         try:
@@ -11335,22 +11131,18 @@ class MediaLibrary:
                         progress_bar.config(value=i + 1)
                         progress_label.config(text=f"处理: {file_name} ({i + 1}/{len(videos_without_actors)})")
                         
-                        # 查找对应的NFO文件
-                        nfo_path = os.path.splitext(file_path)[0] + '.nfo'
-                        
-                        if os.path.exists(nfo_path):
-                            log_message(f"找到NFO文件: {os.path.basename(nfo_path)}")
-                            
-                            # 直接调用现有的parse_nfo_file方法
-                            if self.parse_nfo_file(nfo_path):
-                                imported_count += 1
-                                log_message(f"✓ 成功导入: {file_name}")
-                            else:
-                                skipped_count += 1
-                                log_message(f"✗ 导入失败: {file_name}")
+                        # 复用统一导入入口（自动定位NFO+sidecar JSON并写入数据库）
+                        try:
+                            ok = self.auto_import_nfo_for_video(video_id)
+                        except Exception as e:
+                            log_message(f"✗ 导入异常: {e}")
+                            ok = False
+                        if ok:
+                            imported_count += 1
+                            log_message(f"✓ 成功导入: {file_name}")
                         else:
                             skipped_count += 1
-                            log_message(f"- 未找到NFO文件: {file_name}")
+                            log_message(f"✗ 导入失败: {file_name}")
                     
                     # 完成
                     progress_label.config(text="导入完成")
@@ -12452,20 +12244,8 @@ class ActorDetailWindow:
                     source_folder = None
                     is_nas_online = None
 
-            # 在线状态：优先依据管理文件夹的激活与路径存在性，其次回退到数据库或实时文件路径
-            is_online = False
-            managed_folder_info = self._resolve_managed_folder_info(source_folder)
-            if managed_folder_info:
-                managed_folder_path, is_active = managed_folder_info
-                try:
-                    is_online = bool(is_active) and os.path.exists(managed_folder_path)
-                except Exception:
-                    is_online = False
-            elif is_nas_online is not None:
-                is_online = bool(is_nas_online)
-            else:
-                # 回退：直接检查文件路径存在性
-                is_online = self.media_library.is_video_online(int(video_id))
+            # 在线状态：按所属库根文件夹实时判断；不在库内时回退到文件存在性
+            is_online = self.media_library.get_online_status_for_path(file_path)
             online_status = "在线" if is_online else "离线"
 
             # 文件来源优先显示“设备@管理文件夹”，否则显示完整路径

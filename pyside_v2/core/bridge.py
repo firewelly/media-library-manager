@@ -239,8 +239,8 @@ class MediaLibraryCore:
                 )
             except Exception as e:
                 print(f"创建索引 idx_video_actors_actor_id 跳过: {e}")
-            # 复合索引：is_nas_online + file_created_time DESC
-            # 关键性能优化：列表默认查询 "WHERE is_nas_online=1 ORDER BY file_created_time DESC LIMIT n"
+            # 历史索引：is_nas_online + file_created_time（仅兼容旧查询，
+            # 列表过滤已改为库根文件夹级，不再依赖 is_nas_online 快照）
             # 单列索引下要 12s（全表扫+排序），复合索引降到 0.008s（1500x）。
             # CREATE INDEX 不支持在表达式里写 DESC 的通用语法，用普通复合索引即可
             # （SQLite 会反向扫描满足 DESC）。
@@ -258,6 +258,24 @@ class MediaLibraryCore:
                     )
                 except Exception as e:
                     print(f"创建索引 {idx_name} 跳过: {e}")
+            # 列表覆盖索引：只查展示列时不读 videos/javdb_info 的缩略图 BLOB 页
+            # （3.7GB 的库从全表扫 14s 降到 0.03s）
+            cover_indexes = [
+                ('idx_videos_list_cover',
+                 'videos',
+                 'source_folder, id, file_path, file_name, file_size, title, stars, tags, '
+                 'duration, resolution, file_created_time, year'),
+                ('idx_javdb_info_list_cover',
+                 'javdb_info',
+                 'video_id, javdb_code, javdb_title, release_date, score'),
+            ]
+            for idx_name, tbl, cols in cover_indexes:
+                try:
+                    self.cursor.execute(
+                        f'CREATE INDEX IF NOT EXISTS {idx_name} ON {tbl}({cols})'
+                    )
+                except Exception as e:
+                    print(f"创建覆盖索引 {idx_name} 跳过: {e}")
 
         except Exception as e:
             print(f"数据库迁移失败: {str(e)}")
@@ -967,6 +985,30 @@ class MediaLibraryCore:
 
         return online_folders
 
+    def get_library_root_status(self):
+        """{活跃库根目录: 是否在线}；文件夹级实时判断，不依赖逐视频快照。"""
+        self.cursor.execute("SELECT folder_path FROM folders WHERE is_active = 1")
+        roots = [row[0] for row in self.cursor.fetchall() if row[0]]
+        return {r: bool(os.path.exists(r) and os.path.isdir(r)) for r in roots}
+
+    def get_online_roots(self, root_status=None):
+        """返回 (在线库根目录列表, 离线库根目录列表)。"""
+        if root_status is None:
+            root_status = self.get_library_root_status()
+        return ([r for r, ok in root_status.items() if ok],
+                [r for r, ok in root_status.items() if not ok])
+
+    def online_scope(self, alias="v"):
+        """返回 (SQL 条件, 参数)：只圈定挂在在线库根下的视频。"""
+        online_roots, _ = self.get_online_roots()
+        if not online_roots:
+            return "1 = 0", []
+        parts, params = [], []
+        for root in online_roots:
+            parts.append(f"({alias}.source_folder = ? OR {alias}.source_folder LIKE ?)")
+            params.extend([root, os.path.join(root, '') + '%'])
+        return "(" + " OR ".join(parts) + ")", params
+
     def process_single_filename(self, filename):
         """处理单个文件名，基于cfn4.py的逻辑"""
         import re
@@ -1072,6 +1114,19 @@ class MediaLibraryCore:
         except Exception as e:
             return False, f"清理失败: {str(e)}"
 
+    def _save_description_if_empty(self, video_id, description):
+        """仅当现有简介为空时写入，避免覆盖已有内容。返回是否实际写入。"""
+        description = (description or '').strip()
+        if not description:
+            return False
+        self.cursor.execute(
+            "UPDATE videos SET description = ?, updated_at = datetime('now', 'localtime') "
+            "WHERE id = ? AND (description IS NULL OR TRIM(description) = '')",
+            (description, video_id)
+        )
+        self.conn.commit()
+        return self.cursor.rowcount > 0
+
     def auto_tag_video(self, video_path, use_retry=False):
         """自动为视频生成标签
 
@@ -1100,14 +1155,20 @@ class MediaLibraryCore:
                 return False, "数据库记录未找到"
 
             video_id, existing_tags = res
+            description = (result.get('description') or '').strip()
 
             if result.get('no_tag'):
                 self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", ('<无标签>', video_id))
                 self.conn.commit()
+                self._save_description_if_empty(video_id, description)
                 return True, "标记为<无标签>"
 
             tags = result.get('generated_tags', [])
             if not tags:
+                if self._save_description_if_empty(video_id, description):
+                    return True, "已写入简介（未生成标签）"
+                if description:
+                    return True, "已有简介，未覆盖"
                 return True, "未生成标签"
 
             existing_set = set([t.strip() for t in (existing_tags or "").split(",") if t.strip()])
@@ -1118,6 +1179,7 @@ class MediaLibraryCore:
 
             self.cursor.execute("UPDATE videos SET tags = ?, updated_at = datetime('now', 'localtime') WHERE id = ?", (final_tags, video_id))
             self.conn.commit()
+            self._save_description_if_empty(video_id, description)
 
             retry_mark = " (30帧重试成功)" if result.get('retry_used') else ""
             return True, f"已添加标签: {', '.join(tags)}{retry_mark}"

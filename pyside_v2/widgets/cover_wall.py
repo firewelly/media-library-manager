@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QListView, QStyledItemDelegate, QAbstractItemView,
 
 from pyside_v2.theme import current, Tokens
 from pyside_v2.widgets.star_delegate import draw_star
+from pyside_v2.widgets.video_model import FIELD_INDEX as VIDEO_FIELD_INDEX
 
 CARD_W = 160          # 卡片宽（封面显示宽）
 CARD_H = int(160 / Tokens.COVER_RATIO) + 34   # 封面高 + 番号条高
@@ -28,15 +29,15 @@ THUMB_W = 320         # 解码目标宽（2x 供缩放平滑）
 class CoverModel(QAbstractListModel):
     """封面墙数据模型。
 
-    行数据为 VideoTableModel 同源的 16 元组（FIELD_INDEX 对齐），
+    行数据与 VideoTableModel 同源（FIELD_INDEX 对齐），
     仅取 id/javdb_code/file_name/title/stars 渲染；缩略图按 id 懒注入。
     """
 
-    ID = 0
-    CODE = 14
-    TITLE = 3
-    FILE_NAME = 2
-    STARS = 4
+    ID = VIDEO_FIELD_INDEX['id']
+    CODE = VIDEO_FIELD_INDEX['javdb_code']
+    TITLE = VIDEO_FIELD_INDEX['title']
+    FILE_NAME = VIDEO_FIELD_INDEX['file_name']
+    STARS = VIDEO_FIELD_INDEX['stars']
 
     def __init__(self, parent=None):
         super().__init__(parent)
