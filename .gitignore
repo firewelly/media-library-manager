@@ -178,6 +178,9 @@ usb_copy_ok.tsv
 gui_config_v2.json
 merge_folders5.py
 
+# 更新域名时自动生成的全仓备份（含 config.py / results/ 个人数据，禁止提交）
+domain_backup_*/
+
 # 旧一次性脚本目录（保留本地）
 /obs/
 
