@@ -56,20 +56,24 @@ def make_alternates_block(domain):
 # ========== 替换规则 ==========
 # (file_glob_regex, search_pattern, replace_func(match, new_domain_full))
 
+def _num(d):
+    """去掉 d 末尾的 '.com'，因为各捕获组自带 '.com'，直接拼接会变成 .com.com"""
+    return d[:-len('.com')] if d.endswith('.com') else d
+
 def repl_direct_domain(m, d):
-    return m.group(1) + d + m.group(2)
+    return m.group(1) + _num(d) + m.group(2)
 
 def repl_alternates(m, d):
     return m.group(1) + '\n' + make_alternates_block(d) + '\n' + m.group(2)
 
 def repl_config_yml(m, d):
-    return m.group(1) + d + m.group(2)
+    return m.group(1) + _num(d) + m.group(2)
 
 def repl_getattr_default(m, d):
-    return m.group(1) + d + m.group(2)
+    return m.group(1) + _num(d) + m.group(2)
 
 def repl_help_text(m, d):
-    return m.group(1) + d + m.group(2)
+    return m.group(1) + _num(d) + m.group(2)
 
 def repl_sql_like(m, d):
     return m.group(1) + d + m.group(2)

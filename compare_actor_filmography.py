@@ -33,7 +33,9 @@ from javdb_crawler_single import (
 )
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media_library.db")
-BASE = "https://javdb580.com"
+from config import get_javdb_base_url   # 域名统一走 config 单点（换域名改 config 即可）
+BASE = get_javdb_base_url(False)        # 直连镜像
+BASE_HOST = BASE.split("//", 1)[-1].split("/")[0]   # cookie 的 domain 跟随 BASE
 SOLO_FILTER = "t=28"          # JavDB: 單體作品
 MAX_PAGES = 60
 

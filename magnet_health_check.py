@@ -4,7 +4,7 @@
 磁力链接健康度检查（按番号）
 ============================
 复用 collect_missing_magnets.py 的详情页解析(parse_detail)与优选评分(magnet_score)，
-BASE 域名来自 compare_actor_filmography（javdb580.com，匿名可抓）。
+BASE 域名来自 compare_actor_filmography（javdb582.com，匿名可抓）。
 
 健康度：对每个 info_hash 向多个公共 UDP tracker 发 BEP-15 scrape，
 取各 tracker 返回的最大 seeder/leecher 数：

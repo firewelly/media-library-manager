@@ -122,7 +122,7 @@ def main():
     parser.add_argument('--db', dest='db_path', default=DB_PATH, help='数据库路径')
     parser.add_argument('--outdir', dest='outdir', default='results', help='输出目录')
     parser.add_argument('--link-domain', dest='link_domain', default='',
-                        help='将输出中的 JavDB 链接替换为该镜像域名，如 javdb571.com（JavDB 各镜像的 /v/ ID 通用）')
+                        help='将输出中的 JavDB 链接替换为该镜像域名，如 javdb582.com（JavDB 各镜像的 /v/ ID 通用）')
     args = parser.parse_args()
 
     works = load_crawl_csv(args.csv_path)

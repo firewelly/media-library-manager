@@ -20,7 +20,7 @@
 ## 调用方法
 
 - 位置参数：
-  - `actor_url` 必填，示例：`https://javdb571.com/actors/5Dya`
+  - `actor_url` 必填，示例：`javdb582.com/actors/5Dya`
   - `actor_name_pos` 可选，演员名，等价于 `--name`
   - `max_pages_pos` 可选，最大页数，等价于 `--to`
 
@@ -136,7 +136,7 @@
 抓取完成后可用 `compare_actor_missing.py` 找出本地缺失作品：
 
 ```bash
-python3 compare_actor_missing.py "results/javdb_5Dya_solo.csv" --actor-id 489 --link-domain javdb571.com
+python3 compare_actor_missing.py "results/javdb_5Dya_solo.csv" --actor-id 489 --link-domain javdb582.com
 ```
 
 - 输出 CSV + Markdown 缺失清单（含 JavDB 链接、发行日期、评分、是否有磁力）。

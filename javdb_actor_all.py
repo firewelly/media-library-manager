@@ -40,7 +40,7 @@ CLI 兼容性说明:
 
 用法示例:
 ---------
-    python javdb_actor_all.py "https://javdb571.com/actors/5Dya"                 # 全部单体+可下载
+    python javdb_actor_all.py "https://javdb582.com/actors/5Dya"                 # 全部单体+可下载
     python javdb_actor_all.py "https://javdb.com/actors/abc123" --filter s       # 仅单体作品（含无磁力）
     python javdb_actor_all.py "https://javdb.com/actors/abc123" --from 1 --to 5
     python javdb_actor_all.py "https://javdb.com/actors/abc123" --login          # 手动登录保存登录态
@@ -52,16 +52,13 @@ import sys
 import csv
 import time
 import random
-import shutil
-import tempfile
 import argparse
 from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from contextlib import suppress
 
 try:
-    from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 except Exception:
-    sync_playwright = None
     PlaywrightTimeoutError = Exception
 
 from config import (
@@ -69,24 +66,32 @@ from config import (
     LOGIN_EMAIL, LOGIN_PASSWORD, USE_SOCKS5_PROXY,
     JAVDB_PROXY_DOMAIN,
 )
-from utils.runtime import runtime_path
+# 会话/登录态/年龄确认等基础设施统一复用核心爬虫 javdb_crawler_single：
+# 持久 profile 登录态、年龄确认精确选择器（.over18-modal a.button.is-success）、
+# 登录墙交互恢复、Singleton 锁重试+孤儿进程清理等修复随核心自动生效
+from javdb_crawler_single import (
+    setup_playwright_session,
+    close_playwright_session,
+    interactive_login_recovery,
+    do_manual_login,
+    dismiss_age_confirmation_pw,
+    is_age_confirmation_html,
+    is_age_confirmation_pw,
+    is_logged_in_pw,
+    is_login_page_pw,
+    wait_for_manual_login_pw,
+)
 
 CRAWL_MIN_DELAY = MIN_DELAY
 CRAWL_MAX_DELAY = MAX_DELAY
 HUMAN_ACTIONS = True
 DEFAULT_FILTER = "d,s"  # 默认单体且有磁力链接；--filter 可改为如 "s"、"d"、"a"
 RUN_BASE_URL = None     # 本次运行的基础URL（取自输入演员链接的域名）
+RUN_HEADLESS = False    # 本次运行是否无头（goto_ready 撞登录墙时的处理分支依据）
 
-DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-REQUEST_LANGUAGE = "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7"
 
-ANTI_DETECT_SCRIPT = """
-    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-    Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN', 'zh', 'ja', 'en-US', 'en']});
-    Object.defineProperty(navigator, 'language', {get: () => 'zh-CN'});
-    Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
-    window.chrome = {runtime: {}, loadTimes: function() {}, csi: function() {}, app: {}};
-"""
+class LoginWallError(Exception):
+    """无头模式下撞到登录墙（需要登录态才能继续），由 main 捕获后走交互式登录恢复"""
 
 
 # ---------- Utils ----------
@@ -160,132 +165,12 @@ def find_best_magnet_link(magnet_links):
 
 
 # ---------- Playwright session ----------
-def setup_playwright_session(use_proxy=True, headless=False, browser_name="msedge", profile_mode="persisted"):
-    """启动 Playwright 持久化会话（登录态保存在 .playwright_user_data/<browser>）"""
-    if sync_playwright is None:
-        print("Playwright 未安装，请先: pip install playwright && playwright install msedge", file=sys.stderr)
-        return None
-    proxy = {"server": f"socks5://{SOCKS5_PROXY_HOST}:{SOCKS5_PROXY_PORT}"} if use_proxy else None
-    if profile_mode == "fresh":
-        parent = runtime_path(".playwright_user_data_fresh", browser_name)
-        os.makedirs(parent, exist_ok=True)
-        user_data_dir = tempfile.mkdtemp(prefix="pw_", dir=parent)
-        cleanup_user_data_dir = user_data_dir
-    else:
-        user_data_dir = runtime_path(".playwright_user_data", browser_name)
-        os.makedirs(user_data_dir, exist_ok=True)
-        cleanup_user_data_dir = None
-    launch_kwargs = {
-        "headless": headless,
-        "proxy": proxy,
-        "locale": "zh-CN",
-        "user_agent": DEFAULT_USER_AGENT,
-        "extra_http_headers": {"Accept-Language": REQUEST_LANGUAGE},
-        "viewport": {"width": 1280, "height": 800},
-        "args": [
-            "--disable-blink-features=AutomationControlled",
-            "--disable-infobars",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--lang=zh-CN",
-        ],
-    }
-    pw = None
-    context = None
-    try:
-        pw = sync_playwright().start()
-        if browser_name == "msedge":
-            try:
-                context = pw.chromium.launch_persistent_context(user_data_dir, channel="msedge", **launch_kwargs)
-            except Exception:
-                context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
-        elif browser_name == "firefox":
-            ff_kwargs = dict(launch_kwargs)
-            ff_kwargs.pop("viewport", None)
-            ff_kwargs["firefox_user_prefs"] = {"intl.accept_languages": "zh-CN,zh,ja,en-US,en"}
-            context = pw.firefox.launch_persistent_context(user_data_dir, **ff_kwargs)
-        else:
-            context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
-        page = context.pages[0] if context.pages else context.new_page()
-        page.set_default_timeout(30000)
-        page.add_init_script(ANTI_DETECT_SCRIPT)
-        return {
-            "pw": pw,
-            "context": context,
-            "page": page,
-            "browser_name": browser_name,
-            "profile_mode": profile_mode,
-            "cleanup_user_data_dir": cleanup_user_data_dir,
-        }
-    except Exception as e:
-        print(f"Playwright 启动失败({browser_name}): {e}", file=sys.stderr)
-        with suppress(Exception):
-            if context:
-                context.close()
-        with suppress(Exception):
-            if pw:
-                pw.stop()
-        return None
+# setup_playwright_session / close_playwright_session / 年龄确认 / 登录检测
+# 均复用 javdb_crawler_single（含持久profile锁重试、孤儿进程清理、精确年龄选择器、
+# interactive_login_recovery 登录墙交互恢复），本文件不再维护重复副本。
 
 
-def close_playwright_session(session):
-    if not session:
-        return
-    with suppress(Exception):
-        session["context"].close()
-    with suppress(Exception):
-        session["pw"].stop()
-    cleanup_path = session.get("cleanup_user_data_dir")
-    if cleanup_path:
-        with suppress(Exception):
-            shutil.rmtree(cleanup_path, ignore_errors=True)
-
-
-# ---------- 页面状态检测（Cloudflare / 年龄确认 / 登录） ----------
-def is_age_confirmation_html(page_source: str) -> bool:
-    if not page_source:
-        return False
-    s = page_source.lower()
-    age_markers = [
-        "您必須已達", "你必须已达", "法定年齡", "法定年龄",
-        "you must be of legal age", "age verification",
-        "18歲", "18岁", "years of age", "confirm you are of legal age",
-    ]
-    return sum(1 for m in age_markers if m in s) >= 2
-
-
-def is_age_confirmation_pw(page):
-    try:
-        return is_age_confirmation_html(page.content() or "")
-    except Exception:
-        return False
-
-
-def dismiss_age_confirmation_pw(page, timeout_seconds=10):
-    selectors = [
-        "a.button.is-primary", "button.button.is-primary",
-        "a.button.is-large", "button.button.is-large",
-        "a.button.is-success", "button.button.is-success",
-        "a.button:has-text('是')", "button.button:has-text('是')",
-        "button.btn-primary", "a.btn-primary",
-        "button:has-text('YES')", "button:has-text('Yes')",
-        "a:has-text('YES')", "a:has-text('Yes')",
-        ".confirm-age-btn", "#confirm-age",
-    ]
-    for sel in selectors:
-        try:
-            loc = page.locator(sel).first
-            if loc.count() > 0 and loc.is_visible():
-                loc.click()
-                random_delay(1.5, 2.5)
-                if not is_age_confirmation_pw(page):
-                    print(f"已自动点击年龄确认按钮: {sel}")
-                    return True
-        except Exception:
-            continue
-    return False
-
-
+# ---------- 页面状态检测（Cloudflare） ----------
 def is_cloudflare_challenge_html(page_source: str, title: str = "") -> bool:
     if not page_source:
         return False
@@ -375,33 +260,6 @@ def wait_for_cloudflare_pass(page, base_url=None, max_retries=3, retry_delay=300
     return False
 
 
-def is_logged_in_pw(page):
-    """导航栏出现登出/用户入口视为已登录"""
-    try:
-        if page.locator("a[href*='sign_out']").count() > 0:
-            return True
-        for text in ["登出", "ログアウト", "Sign Out"]:
-            if page.locator(f"a:has-text('{text}')").count() > 0:
-                return True
-        if page.locator(".navbar-item.has-dropdown .navbar-link img.avatar, a[href*='/users/']").count() > 0:
-            return True
-        return False
-    except Exception:
-        return False
-
-
-def is_login_page_pw(page):
-    try:
-        url = (page.url or '').lower()
-        if 'login' in url or '/sign_in' in url:
-            return True
-        has_email = page.locator('input[type="email"], input[name="email"]').count() > 0
-        has_pwd = page.locator('input[type="password"], input[name="password"]').count() > 0
-        return has_email and has_pwd
-    except Exception:
-        return False
-
-
 def handle_login_pw(page):
     """尝试用 config.py 中的账号自动填充登录表单"""
     if not (LOGIN_EMAIL and LOGIN_PASSWORD):
@@ -424,30 +282,12 @@ def handle_login_pw(page):
         return False
 
 
-def wait_for_manual_login(page, seconds=300, reopen_url=None):
-    """等待人工完成登录/验证：按回车立即继续，否则最多等待 seconds 秒"""
-    import select
-    print(f"需要人工介入（登录/验证）。按回车立即继续，或最多等待 {int(seconds)} 秒…")
-    try:
-        rlist, _, _ = select.select([sys.stdin], [], [], seconds)
-        if rlist:
-            _ = sys.stdin.readline()
-            print("检测到回车，继续执行…")
-        else:
-            print("等待超时，继续执行…")
-    except Exception:
-        time.sleep(seconds)
-    if reopen_url:
-        try:
-            print(f"人工处理完成，重新打开页面：{reopen_url}")
-            page.goto(reopen_url, wait_until="domcontentloaded", timeout=45000)
-            human_pause(page, 2, 4)
-        except Exception:
-            pass
-
-
 def goto_ready(page, url, timeout_ms=45000):
-    """导航到 URL 并依次处理超时/年龄确认/Cloudflare/登录，返回页面是否可用"""
+    """导航到 URL 并依次处理超时/年龄确认/Cloudflare/登录，返回页面是否可用。
+
+    无头模式撞到登录墙时抛出 LoginWallError，交由 main 关闭会话（释放profile锁）
+    后调用 interactive_login_recovery 弹有头窗口手动登录、重建会话重试。
+    """
     for attempt in range(2):
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
@@ -465,42 +305,25 @@ def goto_ready(page, url, timeout_ms=45000):
         if is_cloudflare_challenge_pw(page):
             continue
         if is_login_page_pw(page) and not is_logged_in_pw(page):
-            print("检测到登录页，尝试自动填充后等待人工验证…")
-            handle_login_pw(page)
-            wait_for_manual_login(page, seconds=300, reopen_url=url)
-            if is_login_page_pw(page):
-                print("提示：仍未登录，将以游客身份继续（部分内容可能不可见）")
+            if RUN_HEADLESS:
+                # 无头会话无法人工登录：上抛给 main 走交互式登录恢复（弹有头窗口）
+                raise LoginWallError(url)
+            print("检测到登录页，尝试自动填充后等待人工登录…")
+            if handle_login_pw(page):
+                random_delay(3, 5)
+            if not is_logged_in_pw(page):
+                wait_for_manual_login_pw(page, timeout_seconds=240)
+                if not is_logged_in_pw(page):
+                    print("提示：仍未登录，将以游客身份继续（部分内容可能不可见）")
+                with suppress(Exception):
+                    page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    human_pause(page, 2, 4)
         return True
     return False
 
 
-def do_manual_login(base_url):
-    """打开持久会话浏览器，等待用户手动登录；登录态保存到 persisted 配置目录"""
-    session = setup_playwright_session(use_proxy=guess_use_proxy(base_url), headless=False,
-                                       browser_name="msedge", profile_mode="persisted")
-    if not session:
-        print("无法启动持久会话浏览器", file=sys.stderr)
-        return False
-    page = session["page"]
-    try:
-        page.goto(base_url, wait_until="domcontentloaded", timeout=60000)
-        if is_age_confirmation_pw(page):
-            dismiss_age_confirmation_pw(page)
-        if is_logged_in_pw(page):
-            print("当前持久会话已是登录状态，无需重新登录")
-            return True
-        print(f"请在打开的浏览器窗口中登录 {base_url}，完成后按回车继续…")
-        try:
-            input()
-        except EOFError:
-            time.sleep(300)
-        if is_logged_in_pw(page):
-            print("登录成功，登录态已保存到持久会话目录（.playwright_user_data/msedge）")
-            return True
-        print("未检测到登录态，请检查是否登录成功")
-        return False
-    finally:
-        close_playwright_session(session)
+# do_manual_login 直接复用核心实现（javdb_crawler_single.do_manual_login）：
+# 打开持久会话窗口并轮询登录状态，无需 stdin 回车，GUI/后台场景可用
 
 
 # ---------- URL 构造 ----------
@@ -876,10 +699,10 @@ def find_existing_actor_csv(actor_name, search_dir=None):
 def main():
     parser = argparse.ArgumentParser(
         description='JAVDB演员作品信息爬虫（Playwright版）- 支持断点续爬、智能过滤、Cloudflare处理',
-        epilog='示例: python javdb_actor_all.py "https://javdb571.com/actors/5Dya" --filter s --csv output.csv',
+        epilog='示例: python javdb_actor_all.py "https://javdb582.com/actors/5Dya" --filter s --csv output.csv',
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument('actor_url', nargs='?', default='', help='演员首页链接，如 https://javdb571.com/actors/5Dya')
+    parser.add_argument('actor_url', nargs='?', default='', help='演员首页链接，如 javdb582.com/actors/5Dya')
     parser.add_argument('actor_name_pos', nargs='?', default='',
                         help='演员名（位置参数，等价于 --name，兼容 README 旧用法）')
     parser.add_argument('max_pages_pos', nargs='?', type=int, default=None,
@@ -908,16 +731,15 @@ def main():
                         help='打开持久会话浏览器进行手动登录，登录态保存后退出（无需演员链接）')
     args = parser.parse_args()
 
-    global CRAWL_MIN_DELAY, CRAWL_MAX_DELAY, HUMAN_ACTIONS, RUN_BASE_URL
+    global CRAWL_MIN_DELAY, CRAWL_MAX_DELAY, HUMAN_ACTIONS, RUN_BASE_URL, RUN_HEADLESS
     CRAWL_MIN_DELAY = max(0.5, float(args.min_delay or 3.0))
     CRAWL_MAX_DELAY = max(CRAWL_MIN_DELAY, float(args.max_delay or 7.0))
     HUMAN_ACTIONS = not bool(args.no_human_actions)
+    RUN_HEADLESS = bool(args.headless)
     filter_val = 'd' if args.legacy_filter else (args.filter_val or DEFAULT_FILTER).strip()
 
     if args.do_login:
-        base = args.actor_url.strip() or f"https://{JAVDB_PROXY_DOMAIN}"
-        RUN_BASE_URL = url_origin(base)
-        ok = do_manual_login(RUN_BASE_URL)
+        ok = do_manual_login()
         sys.exit(0 if ok else 1)
 
     actor_url = args.actor_url.strip()
@@ -930,7 +752,6 @@ def main():
     to_page = args.to_page if args.to_page and args.to_page >= from_page else None
     if to_page is None and args.max_pages_pos:
         to_page = max(from_page, int(args.max_pages_pos))
-    actor_name = args.actor_name.strip() or (args.actor_name_pos or '').strip()
     RUN_BASE_URL = url_origin(actor_url)
     use_proxy = guess_use_proxy(actor_url) if args.proxy is None else bool(args.proxy)
     print(f"目标域名: {RUN_BASE_URL} | 代理: {'socks5://%s:%s' % (SOCKS5_PROXY_HOST, SOCKS5_PROXY_PORT) if use_proxy else '直连'}"
@@ -942,7 +763,10 @@ def main():
         sys.exit(1)
     page = session["page"]
 
-    try:
+    def crawl_once(page):
+        """完整抓取流程（链接收集→详情解析→CSV 写入），可整体重跑：CSV 断点续爬保证幂等"""
+        # 每轮重跑从同一初始值出发（闭包变量若在函数内赋值会变局部量，必须在函数内初始化）
+        actor_name = args.actor_name.strip() or (args.actor_name_pos or '').strip()
         first_page_url = build_page_url(actor_url, from_page, filter_val)
         if not goto_ready(page, first_page_url):
             print("首页不可用（可能是验证未通过），退出")
@@ -1040,6 +864,32 @@ def main():
 
         print(f"全部详情解析完成，CSV已写入。新增 {written} 条，跳过 {skipped} 条。")
 
+    # 登录墙恢复（自 JavSP 项目移植）：无头撞登录墙时关闭会话释放 profile 锁，
+    # 弹有头窗口等手动登录（最长30分钟），重建会话后重跑整个 crawl_once
+    # （CSV 断点续爬自动跳过已完成详情）；每次运行最多恢复一次
+    login_recovered = False
+    try:
+        while True:
+            try:
+                crawl_once(page)
+                break
+            except LoginWallError as e:
+                if login_recovered:
+                    print(f"登录恢复后仍撞到登录墙（{e}），退出", file=sys.stderr)
+                    sys.exit(1)
+                print(f"撞到登录墙（{e}）：关闭当前会话，弹有头窗口等待手动登录（最长30分钟）…", file=sys.stderr)
+                close_playwright_session(session)
+                if not interactive_login_recovery(args.browser, use_proxy, RUN_BASE_URL):
+                    print("未完成手动登录，退出", file=sys.stderr)
+                    sys.exit(1)
+                session = setup_playwright_session(use_proxy=use_proxy, headless=args.headless,
+                                                   browser_name=args.browser, profile_mode=args.profile_mode)
+                if not session:
+                    print("登录后重建会话失败，退出", file=sys.stderr)
+                    sys.exit(1)
+                page = session["page"]
+                login_recovered = True
+                print("会话已重建（携带新登录态），重新开始本次抓取", file=sys.stderr)
     finally:
         close_playwright_session(session)
 

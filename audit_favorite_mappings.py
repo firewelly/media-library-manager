@@ -36,7 +36,9 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media_librar
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "magnets")
 CACHE_PATH = os.path.join(OUT_DIR, "work_actors_cache.json")
 REPORT_PATH = os.path.join(OUT_DIR, "favorite_mapping_report.json")
-BASE = "https://javdb580.com"
+from config import get_javdb_base_url   # 域名统一走 config 单点（换域名改 config 即可）
+BASE = get_javdb_base_url(False)        # 直连镜像
+BASE_HOST = BASE.split("//", 1)[-1].split("/")[0]   # cookie 的 domain 跟随 BASE
 UA = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -61,8 +63,8 @@ def code_from_name(fn):
 
 def session():
     s = requests.Session()
-    s.cookies.set("over18", "1", domain="javdb580.com")
-    s.cookies.set("locale", "zh", domain="javdb580.com")
+    s.cookies.set("over18", "1", domain=BASE_HOST)
+    s.cookies.set("locale", "zh", domain=BASE_HOST)
     return s
 
 

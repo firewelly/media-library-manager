@@ -202,19 +202,38 @@ def get_profile_modes():
     return ["persisted", "fresh"]
 
 
-def setup_playwright_session(use_proxy=True, headless=True, browser_name="msedge", profile_mode="persisted"):
+
+def _persistent_profile_root(kind=".playwright_user_data"):
+    """返回持久化浏览器 profile 的根目录。
+
+    固定放在**项目目录**下（而非 sys.argv[0] 所在目录）：
+    先前若从 /tmp 下运行脚本，profile 会落到 /tmp，被系统定期清理后登录态就"失效"了。
+    可用环境变量 JAVDB_USER_DATA_DIR 覆盖。
+    """
+    env = os.getenv("JAVDB_USER_DATA_DIR")
+    if env:
+        return env
+    if getattr(sys, "frozen", False):          # PyInstaller 打包后跟随可执行文件目录
+        return runtime_path(kind)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), kind)
+
+
+def setup_playwright_session(use_proxy=True, headless=True, browser_name="msedge", profile_mode="persisted", proxy_host=None, proxy_port=None):
     if sync_playwright is None:
         return None
     proxy = None
     if use_proxy:
-        proxy = {"server": f"socks5://{SOCKS5_PROXY_HOST}:{SOCKS5_PROXY_PORT}"}
+        ph = proxy_host or SOCKS5_PROXY_HOST
+        pp = proxy_port or SOCKS5_PROXY_PORT
+        proxy = {"server": f"socks5://{ph}:{pp}"}
     if profile_mode == "fresh":
-        parent = runtime_path(".playwright_user_data_fresh", browser_name)
+        parent = _persistent_profile_root(".playwright_user_data_fresh")
+        parent = os.path.join(parent, browser_name) if not parent.endswith(browser_name) else parent
         os.makedirs(parent, exist_ok=True)
         user_data_dir = tempfile.mkdtemp(prefix="pw_", dir=parent)
         cleanup_user_data_dir = user_data_dir
     else:
-        user_data_dir = runtime_path(".playwright_user_data", browser_name)
+        user_data_dir = os.path.join(_persistent_profile_root(".playwright_user_data"), browser_name)
         os.makedirs(user_data_dir, exist_ok=True)
         cleanup_user_data_dir = None
     launch_kwargs = {
@@ -232,40 +251,58 @@ def setup_playwright_session(use_proxy=True, headless=True, browser_name="msedge
     }
     pw = None
     context = None
-    try:
-        pw = sync_playwright().start()
-        if browser_name == "msedge":
-            context = pw.chromium.launch_persistent_context(user_data_dir, channel="msedge", **launch_kwargs)
-        elif browser_name == "firefox":
-            firefox_kwargs = dict(launch_kwargs)
-            firefox_kwargs["firefox_user_prefs"] = {
-                "intl.accept_languages": "zh-CN,zh,ja,en-US,en"
+    # (自JavSP项目移植) 持久会话启动可能因孤儿浏览器进程持有Singleton锁而失败，
+    # 先等待重试让Chromium自行识别陈旧锁，仍失败则清理残留进程与锁文件后最后再试；
+    # 绝不能静默回退到无cookie的全新临时会话——那会丢失登录态，表现为被重定向到登录页
+    max_setup_tries = 3 if profile_mode == "persisted" else 1
+    for setup_try in range(max_setup_tries):
+        pw = None
+        context = None
+        try:
+            pw = sync_playwright().start()
+            if browser_name == "msedge":
+                # msedge 通道失败时同轮降级内置 chromium（对齐 JavSP_mac2 pwcommon 的双通道回退），
+                # 避免未安装 Edge 时 3 轮重试全部失败
+                try:
+                    context = pw.chromium.launch_persistent_context(user_data_dir, channel="msedge", **launch_kwargs)
+                except Exception:
+                    context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
+            elif browser_name == "firefox":
+                firefox_kwargs = dict(launch_kwargs)
+                firefox_kwargs["firefox_user_prefs"] = {
+                    "intl.accept_languages": "zh-CN,zh,ja,en-US,en"
+                }
+                context = pw.firefox.launch_persistent_context(user_data_dir, **firefox_kwargs)
+            else:
+                context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
+            page = context.pages[0] if context.pages else context.new_page()
+            page.add_init_script("""
+                Object.defineProperty(navigator, 'language', { get: () => 'zh-CN' });
+                Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'ja', 'en-US', 'en'] });
+                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                window.chrome = window.chrome || { runtime: {} };
+            """)
+            return {
+                "pw": pw,
+                "context": context,
+                "page": page,
+                "browser_name": browser_name,
+                "profile_mode": profile_mode,
+                "cleanup_user_data_dir": cleanup_user_data_dir
             }
-            context = pw.firefox.launch_persistent_context(user_data_dir, **firefox_kwargs)
-        else:
-            context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
-        page = context.pages[0] if context.pages else context.new_page()
-        page.add_init_script("""
-            Object.defineProperty(navigator, 'language', { get: () => 'zh-CN' });
-            Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'ja', 'en-US', 'en'] });
-        """)
-        return {
-            "pw": pw,
-            "context": context,
-            "page": page,
-            "browser_name": browser_name,
-            "profile_mode": profile_mode,
-            "cleanup_user_data_dir": cleanup_user_data_dir
-        }
-    except Exception as e:
-        print(f"[DEBUG] Playwright启动失败({browser_name}): {e}", file=sys.stderr)
-        with suppress(Exception):
-            if context:
-                context.close()
-        with suppress(Exception):
-            if pw:
-                pw.stop()
-        return None
+        except Exception as e:
+            print(f"[DEBUG] Playwright启动失败({browser_name}, 第{setup_try+1}/{max_setup_tries}次): {e}", file=sys.stderr)
+            with suppress(Exception):
+                if context:
+                    context.close()
+            with suppress(Exception):
+                if pw:
+                    pw.stop()
+            if setup_try + 1 < max_setup_tries:
+                time.sleep(2)
+                if setup_try + 2 == max_setup_tries:
+                    _cleanup_stale_profile(browser_name)
+    return None
 
 
 def close_playwright_session(session):
@@ -279,6 +316,102 @@ def close_playwright_session(session):
     if cleanup_path:
         with suppress(Exception):
             shutil.rmtree(cleanup_path, ignore_errors=True)
+
+
+def _cleanup_stale_profile(browser_name):
+    """清理持久profile的孤儿浏览器进程与陈旧Singleton锁文件 (自JavSP项目移植)
+
+    浏览器进程异常退出（如爬虫被强杀）后会残留Helper子进程与Singleton锁，
+    导致下一次持久会话启动报 ProcessSingleton 错误；若静默回退到全新临时
+    会话会丢失登录态，表现为所有请求被重定向到登录页。
+    """
+    import glob
+    import signal
+    profile_dir = os.path.join(_persistent_profile_root(".playwright_user_data"), browser_name)
+    try:
+        out = subprocess.run(["ps", "axww", "-o", "pid=,command="],
+                             capture_output=True, text=True, timeout=10).stdout
+        for line in out.splitlines():
+            if profile_dir in line:
+                pid = int(line.strip().split()[0])
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    print(f"[DEBUG] 已清理残留浏览器进程: pid={pid}", file=sys.stderr)
+                except (ProcessLookupError, PermissionError):
+                    pass
+    except Exception as e:
+        print(f"[DEBUG] 清理残留进程失败: {e}", file=sys.stderr)
+    with suppress(Exception):
+        for lock in glob.glob(os.path.join(profile_dir, "Singleton*")):
+            os.remove(lock)
+
+
+def interactive_login_recovery(browser_name, use_proxy, base_url, timeout_seconds=1800):
+    """无头爬取撞到登录墙时：弹出有头持久会话窗口停在登录页，等待用户手动登录。
+
+    (自JavSP项目移植) 调用方必须先关闭当前无头会话（释放profile锁），本函数
+    复用同一持久profile，登录态写回 .playwright_user_data/<browser>；调用方
+    重建会话后即可携带登录态继续抓取。用户直接关闭窗口视为放弃，返回 False。
+    """
+    if sync_playwright is None:
+        return False
+    user_data_dir = os.path.join(_persistent_profile_root(".playwright_user_data"), browser_name)
+    os.makedirs(user_data_dir, exist_ok=True)
+    proxy = {"server": f"socks5://{SOCKS5_PROXY_HOST}:{SOCKS5_PROXY_PORT}"} if use_proxy else None
+    launch_kwargs = {
+        "headless": False,
+        "proxy": proxy,
+        "locale": "zh-CN",
+        "user_agent": DEFAULT_USER_AGENT,
+        "extra_http_headers": {"Accept-Language": REQUEST_LANGUAGE},
+        "args": [
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--lang=zh-CN",
+        ],
+    }
+    pw = None
+    context = None
+    try:
+        pw = sync_playwright().start()
+        if browser_name == "msedge":
+            try:
+                context = pw.chromium.launch_persistent_context(user_data_dir, channel="msedge", **launch_kwargs)
+            except Exception:
+                context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
+        elif browser_name == "firefox":
+            firefox_kwargs = dict(launch_kwargs)
+            firefox_kwargs["firefox_user_prefs"] = {"intl.accept_languages": "zh-CN,zh,ja,en-US,en"}
+            context = pw.firefox.launch_persistent_context(user_data_dir, **firefox_kwargs)
+        else:
+            context = pw.chromium.launch_persistent_context(user_data_dir, **launch_kwargs)
+        page = context.pages[0] if context.pages else context.new_page()
+        print("[INFO] 已弹出登录窗口，请在窗口中手动登录 javdb（最长等待30分钟，完成后自动继续刮削）", file=sys.stderr)
+        login_url = base_url.rstrip("/") + "/users/sign_in?locale=zh"
+        with suppress(Exception):
+            page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
+        start = time.time()
+        while time.time() - start < timeout_seconds:
+            if page.is_closed():
+                print("[WARN] 登录窗口被关闭，未能完成登录", file=sys.stderr)
+                return False
+            if is_logged_in_pw(page):
+                print("[INFO] 手动登录成功，登录态已保存到持久会话，继续抓取", file=sys.stderr)
+                return True
+            time.sleep(3)
+        print("[WARN] 等待登录超时(30分钟)", file=sys.stderr)
+        return False
+    except Exception as e:
+        print(f"[ERROR] 登录恢复窗口异常: {e}", file=sys.stderr)
+        return False
+    finally:
+        with suppress(Exception):
+            if context:
+                context.close()
+        with suppress(Exception):
+            if pw:
+                pw.stop()
 
 
 def is_logged_in_pw(page):
@@ -348,6 +481,10 @@ def do_manual_login():
 
 def is_login_page_pw(page):
     try:
+        # URL 检测可抓到"被302重定向到登录页但表单尚未渲染"的瞬间（对齐 JavSP_mac2 _check_page_state）
+        url = (page.url or '').lower()
+        if '/login' in url or '/users/sign_in' in url:
+            return True
         email_count = page.locator('input[type="email"], input[name="email"]').count()
         password_count = page.locator('input[type="password"], input[name="password"]').count()
         submit_count = page.locator('button[type="submit"], input[type="submit"], .btn-primary').count()
@@ -376,14 +513,14 @@ def is_age_confirmation_pw(page):
 def dismiss_age_confirmation_pw(page, timeout_seconds=10):
     try:
         selectors = [
-            "a.button.is-primary",
-            "button.button.is-primary",
-            "a.button.is-large",
-            "button.button.is-large",
+            # JavDB 的确认按钮是弹窗内的 is-success（"是,我已滿18歲"）；
+            # 拒绝按钮是 a.button.is-large（"不,我未達法定年齡"），绝不能盲选 is-large/is-primary
+            # (自 JavSP 项目移植修复: 原列表 is-large 排在 is-success 之前会误点拒绝按钮)
+            ".over18-modal.is-active a.button.is-success",
             "a.button.is-success",
             "button.button.is-success",
-            "a.button:has-text('是')",
-            "button.button:has-text('是')",
+            "a.button.is-primary",
+            "button.button.is-primary",
             "button.btn-primary",
             "a.btn-primary",
             "button:has-text('YES')",
@@ -752,65 +889,111 @@ def crawl_single_video_playwright(video_code):
                 page = session["page"]
                 try:
                     for base_url in get_base_url_candidates(attempt["use_proxy"]):
-                        page.goto(base_url, wait_until="domcontentloaded", timeout=60000)
-                        random_delay(1.5, 3.0)
-                        if is_cloudflare_challenge_pw(page):
-                            print("检测到 Cloudflare 验证页，等待通过...", file=sys.stderr)
-                            if attempt["headless"]:
-                                print("当前为无头模式，无法人工验证，切换到有界面模式重试。", file=sys.stderr)
-                                break
-                            if not wait_for_cloudflare_clear_pw(page, timeout_seconds=180):
-                                if profile_mode == "persisted":
-                                    print("持久会话验证未通过，切换到临时会话重试。", file=sys.stderr)
-                                continue
-                        if is_age_confirmation_pw(page):
-                            print("检测到年龄确认页，尝试自动点击...", file=sys.stderr)
-                            if not dismiss_age_confirmation_pw(page):
-                                print("未能自动通过年龄确认，请手动点击...", file=sys.stderr)
-                                if attempt["headless"]:
-                                    break
-                                for _ in range(30):
-                                    if not is_age_confirmation_pw(page):
+                        # (自JavSP项目移植) 无头模式撞登录墙时：关闭当前会话释放profile锁，
+                        # 弹出有头登录窗等待手动登录，登录态写回持久profile后重建会话，
+                        # 重试同一域名（nav_attempt 最多2次，第二次仍撞墙则放弃该组合）
+                        for nav_attempt in range(2):
+                            abandon = False
+                            try:
+                                page.goto(base_url, wait_until="domcontentloaded", timeout=60000)
+                                random_delay(1.5, 3.0)
+                                if is_cloudflare_challenge_pw(page):
+                                    print("检测到 Cloudflare 验证页，等待通过...", file=sys.stderr)
+                                    if attempt["headless"]:
+                                        print("当前为无头模式，无法人工验证，切换到有界面模式重试。", file=sys.stderr)
+                                        abandon = True
                                         break
-                                    time.sleep(2)
-                        if is_login_page_pw(page):
-                            print("检测到登录页，请在浏览器中完成登录...", file=sys.stderr)
-                            if attempt["headless"]:
-                                break
-                            if not wait_for_manual_login_pw(page, timeout_seconds=240):
-                                continue
-                        ensure_preferred_language_pw(page, session["context"], base_url)
-                        detail_url = search_video_by_code_pw(page, video_code, base_url)
-                        if not detail_url:
-                            continue
-                        detail_url = normalize_javdb_url_to_base(detail_url, base_url)
-                        page.goto(detail_url, wait_until="domcontentloaded", timeout=60000)
-                        random_delay(1.5, 3.0)
-                        if is_cloudflare_challenge_pw(page):
-                            print("检测到 Cloudflare 验证页，等待通过...", file=sys.stderr)
-                            if attempt["headless"]:
-                                break
-                            if not wait_for_cloudflare_clear_pw(page, timeout_seconds=180):
-                                continue
-                        if is_age_confirmation_pw(page):
-                            print("详情页年龄确认，尝试自动点击...", file=sys.stderr)
-                            if not dismiss_age_confirmation_pw(page):
-                                print("未能自动通过年龄确认，请手动点击...", file=sys.stderr)
-                                if attempt["headless"]:
-                                    break
-                                for _ in range(30):
-                                    if not is_age_confirmation_pw(page):
+                                    if not wait_for_cloudflare_clear_pw(page, timeout_seconds=180):
+                                        if profile_mode == "persisted":
+                                            print("持久会话验证未通过，切换到临时会话重试。", file=sys.stderr)
                                         break
-                                    time.sleep(2)
-                        if is_login_page_pw(page):
-                            print("访问详情页需要登录，请在浏览器中完成登录...", file=sys.stderr)
-                            if attempt["headless"]:
+                                if is_age_confirmation_pw(page):
+                                    print("检测到年龄确认页，尝试自动点击...", file=sys.stderr)
+                                    if not dismiss_age_confirmation_pw(page):
+                                        print("未能自动通过年龄确认，请手动点击...", file=sys.stderr)
+                                        if attempt["headless"]:
+                                            abandon = True
+                                            break
+                                        for _ in range(30):
+                                            if not is_age_confirmation_pw(page):
+                                                break
+                                            time.sleep(2)
+                                if is_login_page_pw(page):
+                                    print("检测到登录页，请在浏览器中完成登录...", file=sys.stderr)
+                                    if attempt["headless"]:
+                                        if nav_attempt == 0 and interactive_login_recovery(browser_name, attempt["use_proxy"], base_url):
+                                            close_playwright_session(session)
+                                            session = setup_playwright_session(
+                                                use_proxy=attempt["use_proxy"],
+                                                headless=attempt["headless"],
+                                                browser_name=browser_name,
+                                                profile_mode=profile_mode
+                                            )
+                                            if not session:
+                                                abandon = True
+                                                break
+                                            page = session["page"]
+                                            continue
+                                        abandon = True
+                                        break
+                                    if not wait_for_manual_login_pw(page, timeout_seconds=240):
+                                        break
+                                ensure_preferred_language_pw(page, session["context"], base_url)
+                                detail_url = search_video_by_code_pw(page, video_code, base_url)
+                                if not detail_url:
+                                    break
+                                detail_url = normalize_javdb_url_to_base(detail_url, base_url)
+                                page.goto(detail_url, wait_until="domcontentloaded", timeout=60000)
+                                random_delay(1.5, 3.0)
+                                if is_cloudflare_challenge_pw(page):
+                                    print("检测到 Cloudflare 验证页，等待通过...", file=sys.stderr)
+                                    if attempt["headless"]:
+                                        abandon = True
+                                        break
+                                    if not wait_for_cloudflare_clear_pw(page, timeout_seconds=180):
+                                        break
+                                if is_age_confirmation_pw(page):
+                                    print("详情页年龄确认，尝试自动点击...", file=sys.stderr)
+                                    if not dismiss_age_confirmation_pw(page):
+                                        print("未能自动通过年龄确认，请手动点击...", file=sys.stderr)
+                                        if attempt["headless"]:
+                                            abandon = True
+                                            break
+                                        for _ in range(30):
+                                            if not is_age_confirmation_pw(page):
+                                                break
+                                            time.sleep(2)
+                                if is_login_page_pw(page):
+                                    print("访问详情页需要登录，请在浏览器中完成登录...", file=sys.stderr)
+                                    if attempt["headless"]:
+                                        if nav_attempt == 0 and interactive_login_recovery(browser_name, attempt["use_proxy"], base_url):
+                                            close_playwright_session(session)
+                                            session = setup_playwright_session(
+                                                use_proxy=attempt["use_proxy"],
+                                                headless=attempt["headless"],
+                                                browser_name=browser_name,
+                                                profile_mode=profile_mode
+                                            )
+                                            if not session:
+                                                abandon = True
+                                                break
+                                            page = session["page"]
+                                            continue
+                                        abandon = True
+                                        break
+                                    if not wait_for_manual_login_pw(page, timeout_seconds=240):
+                                        break
+                                result = parse_detail_pw(page, detail_url, base_url, attempt["use_proxy"])
+                                if result and result.get("title") != "N/A":
+                                    return result
+                            except PlaywrightTimeoutError:
                                 break
-                            if not wait_for_manual_login_pw(page, timeout_seconds=240):
-                                continue
-                        result = parse_detail_pw(page, detail_url, base_url, attempt["use_proxy"])
-                        if result and result.get("title") != "N/A":
-                            return result
+                            except Exception:
+                                break
+                            if abandon:
+                                break
+                        if abandon:
+                            break
                 except PlaywrightTimeoutError:
                     pass
                 except Exception:
