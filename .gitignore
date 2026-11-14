@@ -43,6 +43,9 @@ mlx_whisper_env/
 *.rar
 media-library.app/
 
+# Node 依赖（docker/frontend）
+node_modules/
+
 # 备份文件
 *.backup
 
