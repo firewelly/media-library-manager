@@ -13,13 +13,48 @@
 """
 import hashlib
 import os
+import re
 import shutil
 import sys
+import unicodedata
 
 JAV = '/volume1/Video/JAV'
 USR = '/volume1/Video/usr'
+QUARANTINE = '/volume1/Video/JAV/_待清理'
 LIST = '/tmp/jav_move_folders.txt'
 JUNK = {'.DS_Store', 'Thumbs.db', 'desktop.ini'}
+VIDEO_EXT = {'.mp4', '.avi', '.mkv', '.wmv', '.ts', '.mov', '.m4v', '.mpg', '.mpeg'}
+SMALL_BYTES = 100 * 1024 * 1024
+CODE_RE = re.compile(r'([A-Za-z]{2,8})[-_ ]?0*(\d{2,5})')
+
+
+def _codes(s):
+    return {(m.group(1).upper(), int(m.group(2)))
+            for m in CODE_RE.finditer(unicodedata.normalize('NFC', s or ''))}
+
+
+def gate_failures(folder):
+    """搬入 usr 前的闸门；返回失败原因列表，空列表表示通过。
+
+    放过合法分碟（CD1/CD2、-A/-B）——只要每个文件名都带本文件夹番号。
+    拦截：无视频、<100MB 广告/推广、文件夹名无番号、文件名不含番号。
+    """
+    names = [n for n in os.listdir(folder)
+             if os.path.splitext(n)[1].lower() in VIDEO_EXT and not n.startswith('._')]
+    if not names:
+        return ['无视频文件']
+    reasons = []
+    small = [n for n in names if os.path.getsize(os.path.join(folder, n)) < SMALL_BYTES]
+    if small:
+        reasons.append(f'含 <100MB 文件 {len(small)} 个: {small[0]}')
+    folder_codes = _codes(os.path.basename(folder))
+    if not folder_codes:
+        reasons.append('文件夹名不含番号')
+    else:
+        bad = [n for n in names if not (_codes(n) & folder_codes)]
+        if bad:
+            reasons.append(f'文件名不含本文件夹番号: {bad[0]}')
+    return reasons
 
 
 def md5_of(path, chunk=4 * 1024 * 1024):
@@ -114,6 +149,18 @@ def main():
             skipped += 1
             continue
         print(f"[{i}/{len(pairs)}] {f}{tag}", flush=True)
+        # 闸门：广告/无番号/文件名不含番号 → 不搬入 usr
+        failures = gate_failures(src)
+        if failures and not from_usr:
+            print(f"    !! 闸门拦截: {'; '.join(failures)}", flush=True)
+            if apply_ and '--quarantine' in sys.argv:
+                os.makedirs(QUARANTINE, exist_ok=True)
+                qdst = os.path.join(QUARANTINE, f)
+                if not os.path.exists(qdst):
+                    os.rename(src, qdst)
+                    print(f"    -> 待清理: {qdst}", flush=True)
+            skipped += 1
+            continue
         if not os.path.exists(dst):
             if apply_:
                 os.rename(src, dst)
