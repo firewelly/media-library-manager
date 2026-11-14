@@ -37,8 +37,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from javdb_crawler_single import (
     setup_playwright_session, close_playwright_session, is_cloudflare_challenge_pw,
 )
+from config import get_javdb_base_url
 
-BASE = "https://javdb580.com"
+BASE = get_javdb_base_url(False)   # 直连镜像域名，统一走 config 单点（换域名改 config 即可）
+BASE_HOST = BASE.split("//", 1)[-1].split("/")[0]   # over18 cookie 的 domain 跟随 BASE
 MAKER = "N73g"
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "madou")
 INDEX_PATH = os.path.join(OUT_DIR, "series_index.json")
@@ -162,7 +164,7 @@ def crawl_details(workers=12):
     todo = [c for c in data if c not in detail]
     print(f"待抓详情: {len(todo)} / {len(data)}")
     sess = requests.Session()
-    sess.cookies.set("over18", "1", domain="javdb580.com")
+    sess.cookies.set("over18", "1", domain=BASE_HOST)
 
     def work(code):
         d = fetch_detail(data[code]["href"], sess)
@@ -182,19 +184,26 @@ def crawl_details(workers=12):
     return 0
 
 
-def crawl_details_pw(pages=6):
-    """用登录态（Playwright 多标签页并发）抓详情——本系列磁链仅登录可见"""
+def crawl_details_pw(pages=4):
+    """用登录态（Playwright 多标签页并发）抓详情——本系列磁链仅登录可见
+
+    启动时先验证登录态：未登录则关闭浏览器释放 profile 锁，subprocess 调用
+    javdb_crawler_single.py --login 弹有头窗口手动登录（复用核心登录流程），
+    成功后重启抓取（已抓取详情从 DETAILS_PATH 续传）。
+    """
     import asyncio
     from playwright.async_api import async_playwright
 
     data = load_json(INDEX_PATH, {})
     detail = load_json(DETAILS_PATH, {})
-    # 已有磁链的跳过；磁链为空的重新抓
-    todo = [c for c in data if not (detail.get(c) or {}).get("magnets")]
-    print(f"待抓详情(需登录态): {len(todo)} / {len(data)}", flush=True)
     profile_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".playwright_user_data", "msedge")
 
     async def run():
+        # 已有磁链的跳过；磁链为空的重新抓（登录恢复后重跑时按最新进度重算）
+        todo = [c for c in data if not (detail.get(c) or {}).get("magnets")]
+        print(f"待抓详情(需登录态): {len(todo)} / {len(data)}", flush=True)
+        if not todo:
+            return "done"
         async with async_playwright() as pw:
             ctx = await pw.chromium.launch_persistent_context(
                 profile_dir, channel="msedge", headless=True, locale="zh-CN",
@@ -204,8 +213,18 @@ def crawl_details_pw(pages=6):
             )
             pg = ctx.pages[0] if ctx.pages else await ctx.new_page()
             await pg.goto(f"{BASE}/", wait_until="domcontentloaded", timeout=60000)
+            # 登录态验证：磁链仅登录可见，未登录直接跑会批量抓到空结果
+            logged_in = False
             try:
-                await ctx.add_cookies([{"name": "over18", "value": "1", "domain": "javdb580.com", "path": "/"}])
+                logged_in = await pg.locator("a[href*='sign_out']").count() > 0
+            except Exception:
+                pass
+            if not logged_in:
+                print("[登录墙] 当前持久 profile 未登录：释放 profile 锁并请求手动登录", flush=True)
+                await ctx.close()
+                return "need_login"
+            try:
+                await ctx.add_cookies([{"name": "over18", "value": "1", "domain": BASE_HOST, "path": "/"}])
             except Exception:
                 pass
 
@@ -245,7 +264,13 @@ def crawl_details_pw(pages=6):
                         idx["i"] += 1
                     try:
                         await page.goto(f"{BASE}/v/{data[code]['href']}", wait_until="domcontentloaded", timeout=45000)
-                        await asyncio.sleep(0.8)
+                        # 拟人节奏：原固定0.8s偏激进（JavDB 会限流），放缓为随机1.5-3s
+                        await asyncio.sleep(random.uniform(1.5, 3.0))
+                        cur_url = (page.url or "")
+                        if "/login" in cur_url or "/sign_in" in cur_url:
+                            # 登录态中途失效：记失败并保留已有数据（不把磁链覆盖为空）
+                            print(f"  [登录墙] {code} 被重定向到登录页，保留已有数据", flush=True)
+                            raise RuntimeError("login wall")
                         info = await parse(await page.content())
                         detail[code] = info
                     except Exception:
@@ -258,8 +283,22 @@ def crawl_details_pw(pages=6):
 
             await asyncio.gather(*[worker(p) for p in pool])
             await ctx.close()
+            return "done"
 
-    asyncio.run(run())
+    while True:
+        status = asyncio.run(run())
+        if status != "need_login":
+            break
+        # 同步 subprocess：复用核心 --login（打开持久 profile 有头窗口并轮询登录状态）
+        import subprocess
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "javdb_crawler_single.py")
+        print("请在弹出的浏览器窗口中手动登录 JavDB（最长5分钟）…", flush=True)
+        r = subprocess.run([sys.executable, script, "--login"])
+        if r.returncode != 0:
+            print("[错误] 未完成手动登录，退出（可先执行 python3 javdb_crawler_single.py --login 再重跑）", flush=True)
+            return 1
+        print("登录完成，重新开始详情抓取（已完成部分自动续传）", flush=True)
+
     save_json(DETAILS_PATH, detail)
     n_mag = sum(1 for c in detail if (detail[c] or {}).get("magnets"))
     print(f"详情完成: {len(detail)} 条 | 其中有磁链 {n_mag} 条 → {DETAILS_PATH}")
@@ -415,7 +454,7 @@ def main():
     ap.add_argument("--enumerate", action="store_true")
     ap.add_argument("--details", action="store_true")
     ap.add_argument("--details-pw", action="store_true", help="登录态多标签页抓详情（本系列磁链仅登录可见）")
-    ap.add_argument("--pages", type=int, default=6, help="并发标签页数")
+    ap.add_argument("--pages", type=int, default=4, help="并发标签页数（默认4，过多易触发限流）")
     ap.add_argument("--covers", action="store_true")
     ap.add_argument("--ocr", action="store_true")
     ap.add_argument("--extract", action="store_true")

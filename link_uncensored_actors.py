@@ -34,7 +34,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media_library.db")
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "magnets")
 CACHE_PATH = os.path.join(OUT_DIR, "uncensored_actor_cache.json")
-BASE = "https://javdb580.com"
+from config import get_javdb_base_url   # 域名统一走 config 单点（换域名改 config 即可）
+BASE = get_javdb_base_url(False)        # 直连镜像
+BASE_HOST = BASE.split("//", 1)[-1].split("/")[0]   # cookie 的 domain 跟随 BASE
 UA = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -91,7 +93,7 @@ def main():
             cache = {}
 
     sess = requests.Session()
-    sess.cookies.set("over18", "1", domain="javdb580.com")
+    sess.cookies.set("over18", "1", domain=BASE_HOST)
 
     todo = [r for r in rows if r["name"] not in cache]
     print(f"需新查询 {len(todo)} 位（缓存 {len(cache)}）", flush=True)

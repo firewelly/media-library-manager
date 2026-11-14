@@ -33,12 +33,18 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from javdb_crawler_single import (
     setup_playwright_session, close_playwright_session, is_cloudflare_challenge_pw,
+    interactive_login_recovery, is_login_page_pw,
 )
+from config import get_javdb_base_url
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media_library.db")
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "magnets")
-BASE = "https://javdb580.com"
+BASE = get_javdb_base_url(False)   # 直连镜像域名，统一走 config 单点（换域名改 config 即可）
 MAX_PAGES = 60
+
+
+class LoginWallError(Exception):
+    """无码页要求登录态（未登录/登录失效时 JavDB 重定向到登录页）"""
 
 
 def norm_code(c):
@@ -130,7 +136,7 @@ def score_magnet(m):
 
 
 def crawl_uncensored(page, actor_id):
-    """抓取无码页作品：返回 [{code,title,mag}]"""
+    """抓取无码页作品：返回 [{code,title,mag}]；撞登录墙时抛 LoginWallError 交由 main 恢复"""
     out, seen = [], set()
     for p in range(1, MAX_PAGES + 1):
         url = f"{BASE}/actors/{actor_id}?sort_type=0" + (f"&page={p}" if p > 1 else "")
@@ -139,9 +145,10 @@ def crawl_uncensored(page, actor_id):
         if is_cloudflare_challenge_pw(page):
             time.sleep(12)
         html = page.content()
-        if "登入" in (page.title() or "") and p == 1:
-            print("   [错误] 未登录：无码页需要登录态", flush=True)
-            return None
+        # 逐页检查登录态：登录过期时中途页也会被重定向到登录页，
+        # 旧逻辑只查第1页标题，中途失效会被当成"翻到末页"静默截断
+        if is_login_page_pw(page) or "登入" in (page.title() or ""):
+            raise LoginWallError(f"{actor_id} page={p}")
         items = re.findall(r'<a href="/v/([A-Za-z0-9]+)" class="box" title="([^"]*)">(.*?)</a>', html, re.S)
         if not items:
             break
@@ -208,7 +215,27 @@ def main():
     try:
         for r in rows:
             print(f"\n=== {r['name']} (無碼页 {r['javdb_uncensored_id']}) ===", flush=True)
-            works = crawl_uncensored(page, r["javdb_uncensored_id"])
+            works = None
+            for login_try in range(2):   # 撞登录墙时：交互式登录恢复一次后重试该演员
+                try:
+                    works = crawl_uncensored(page, r["javdb_uncensored_id"])
+                    break
+                except LoginWallError as e:
+                    if login_try == 1:
+                        print(f"   [错误] 登录恢复后仍撞登录墙（{e}），跳过该演员", flush=True)
+                        break
+                    print(f"   [登录墙] {e}：关闭会话，弹有头窗口等待手动登录（最长30分钟）…", flush=True)
+                    close_playwright_session(session)
+                    if not interactive_login_recovery("msedge", False, BASE):
+                        print("   [错误] 未完成手动登录，跳过该演员", flush=True)
+                        break
+                    session = setup_playwright_session(use_proxy=False, headless=True,
+                                                       browser_name="msedge", profile_mode="persisted")
+                    if not session:
+                        print("   [错误] 登录后重建会话失败，跳过该演员", flush=True)
+                        break
+                    page = session["page"]
+                    mpage = session["context"].new_page()   # 旧 context 已关闭，磁链页需重建
             if works is None:
                 summary.append((r["name"], None, None, None))
                 continue

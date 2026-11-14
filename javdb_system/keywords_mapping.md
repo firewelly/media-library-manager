@@ -16,7 +16,7 @@
 | 配置项 | 说明 |
 |--------|------|
 | `JAVDB_PROXY_DOMAIN` | 使用代理时域名（默认: javdb.com） |
-| `JAVDB_DIRECT_DOMAIN` | 不使用代理时域名（默认: javdb572.com） |
+| `JAVDB_DIRECT_DOMAIN` | 不使用代理时域名（默认: javdb582.com） |
 | `JAVDB_ALTERNATE_DIRECT_DOMAINS` | 备用镜像域名列表 |
 | `USE_SOCKS5_PROXY` | 是否使用SOCKS5代理 |
 
