@@ -39,7 +39,9 @@ QUARANTINE_DIRNAME = "_清理_广告与垃圾"
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
       "Accept-Language": "zh-CN,zh;q=0.9"}
-BASE = "https://javdb580.com"
+from config import get_javdb_base_url   # 域名统一走 config 单点（换域名改 config 即可）
+BASE = get_javdb_base_url(False)        # 直连镜像
+BASE_HOST = BASE.split("//", 1)[-1].split("/")[0]   # cookie 的 domain 跟随 BASE
 
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".wmv", ".ts", ".rmvb", ".mov", ".m4v", ".iso"}
 # BT 社区广告/残留（保留封面 .jpg 与 .torrent，保留 ~uTorrentPartFile*）
@@ -146,7 +148,7 @@ def javdb_lookup(code):
     queries = [q for q in queries if q and not (q in seen or seen.add(q))]
     try:
         s = requests.Session()
-        s.cookies.set("over18", "1", domain="javdb580.com")
+        s.cookies.set("over18", "1", domain=BASE_HOST)
         mismatches = []
         for q in queries:
             time.sleep(0.5)
