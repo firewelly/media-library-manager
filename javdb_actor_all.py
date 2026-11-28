@@ -153,15 +153,10 @@ def guess_use_proxy(actor_url: str) -> bool:
 
 
 def find_best_magnet_link(magnet_links):
-    if not magnet_links:
-        return None
-    for link in magnet_links:
-        if re.search(r'-UC\b', link, re.IGNORECASE):
-            return link
-    for link in magnet_links:
-        if re.search(r'-C\b', link, re.IGNORECASE):
-            return link
-    return magnet_links[0] if magnet_links else None
+    # 优选统一收拢到 magnet_pref.py：字幕(UC>C) > 破解(LTX>U>有码) > 1080p > 体积
+    # 兜底保持 JavDB 原始顺序（首位通常做种最好）
+    from magnet_pref import pick_best_from_links
+    return pick_best_from_links(magnet_links)
 
 
 # ---------- Playwright session ----------
