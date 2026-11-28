@@ -45,9 +45,13 @@ def upsert_metadata(conn, vid, merged, folder, now):
     duration = merged.get('duration')
 
     conn.execute(
-        'UPDATE videos SET title=?, description=?, year=?, genre=?, rating=?, duration=?, '
-        "tags=?, updated_at=? WHERE id=?",
-        (jtitle, plot, year, genre, rating, duration, ', '.join(tags), now, vid))
+        'UPDATE videos SET title=?, '
+        'description=COALESCE(?, description), year=COALESCE(?, year), '
+        'genre=COALESCE(?, genre), rating=COALESCE(?, rating), '
+        'duration=COALESCE(?, duration), '
+        "tags=COALESCE(NULLIF(?, ''), tags), updated_at=? WHERE id=?",
+        (jtitle, plot or None, year, genre or None, rating, duration,
+         ', '.join(tags), now, vid))
 
     score = None
     try:
@@ -119,6 +123,32 @@ def upsert_metadata(conn, vid, merged, folder, now):
                      (vid, aid, now))
 
 
+def parse_nfo_file(path):
+    """NFO 兜底解析：复用 media_library 的解析器，不初始化 GUI"""
+    try:
+        import media_library
+        obj = media_library.MediaLibrary.__new__(media_library.MediaLibrary)
+        return obj.parse_nfo_file(path)
+    except Exception as e:
+        print(f"  NFO 解析失败 {path}: {e}")
+        return None
+
+
+def load_folder_metadata(folder):
+    """优先 movie.json（sidecar，字段最全），缺失时回退 movie.nfo"""
+    sidecar = os.path.join(folder, 'movie.json')
+    if os.path.isfile(sidecar):
+        data = load_sidecar_json(sidecar)
+        if data:
+            return merge_nfo_with_sidecar({}, data)
+    nfo = os.path.join(folder, 'movie.nfo')
+    if os.path.isfile(nfo):
+        data = parse_nfo_file(nfo)
+        if data:
+            return merge_nfo_with_sidecar(data, None)
+    return None
+
+
 def main():
     apply_ = '--apply' in sys.argv
     targets = collect_targets()
@@ -128,16 +158,16 @@ def main():
     done = skipped = 0
     for path in targets:
         folder = os.path.dirname(path)
-        sidecar = os.path.join(folder, 'movie.json')
-        if not os.path.isfile(sidecar):
+        merged = load_folder_metadata(folder)
+        if merged is None:
             skipped += 1
             continue
-        data = load_sidecar_json(sidecar)
-        if not data:
-            skipped += 1
-            continue
-        merged = merge_nfo_with_sidecar({}, data)
-        row = conn.execute('SELECT id FROM videos WHERE file_path=? OR nas_path=?', (path, path)).fetchone()
+        row = None
+        import unicodedata
+        for pv in (path, unicodedata.normalize('NFC', path), unicodedata.normalize('NFD', path)):
+            row = conn.execute('SELECT id FROM videos WHERE file_path=? OR nas_path=?', (pv, pv)).fetchone()
+            if row:
+                break
         if not row:
             print('  DB 无记录:', path)
             skipped += 1

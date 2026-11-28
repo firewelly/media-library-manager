@@ -20,11 +20,18 @@ import os
 import sqlite3
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 DB_NAME = "media_library.db"
+
+
+def nfc(s: str) -> str:
+    """路径统一 NFC 归一化：SMB 挂载 listdir 可能返回 NFD，DB 里多为 NFC，
+    直接字符串比对会把同一文件误判成两个（参见 finish_missing_scrape.py 同款修复）。"""
+    return unicodedata.normalize("NFC", s) if s else s
 
 # 统一的视频扩展名集合（可根据需要调整）
 VIDEO_EXTS = {
@@ -141,6 +148,8 @@ class FolderStats:
     updated_count: int = 0
     moved_count: int = 0
     deleted_count: int = 0
+    # 未开启 MD5 时，用户在运行中被询问后选择补算新文件 MD5 则为 True
+    md5_opted_in: bool = False
 
 
 def load_active_folders(conn: sqlite3.Connection) -> List[str]:
@@ -186,7 +195,8 @@ def load_db_maps(conn: sqlite3.Connection) -> Tuple[Dict[str, List[sqlite3.Row]]
         if md5:
             md5_to_rows.setdefault(md5, []).append(r)
         if fn:
-            name_to_rows.setdefault(fn, []).append(r)
+            # 键 NFC 归一化，与磁盘侧 listdir 返回的 NFD 名对齐
+            name_to_rows.setdefault(nfc(fn), []).append(r)
     return md5_to_rows, name_to_rows
 
 
@@ -244,21 +254,26 @@ def process_folder(
     md5_to_rows: Optional[Dict[str, List[sqlite3.Row]]] = None,
     name_to_rows: Optional[Dict[str, List[sqlite3.Row]]] = None,
     progress: Optional[Callable[[str], None]] = None,
+    ask_md5_missing: Optional[Callable[[str], bool]] = None,
 ) -> FolderStats:
     stats = FolderStats()
-
-    # 统一在此归一化：调用方传 None 时用本地字典。
+    folder = nfc(folder)
+    # None=尚未询问过；True/False=用户对"新文件是否补算MD5"的答复（每个文件夹只问一次）
+    compute_md5_for_new: Optional[bool] = None
+    # 步骤1中已被移动检测改写路径的行：步骤2按旧路径快照判幽灵时必须跳过
+    moved_ids: Set[int] = set()
     # 注意不能用 `cache or {}`——空字典会被替换成临时对象，算出的MD5无法回传保存。
     if cache is None:
         cache = {}
 
-    # 读取磁盘文件（该文件夹范围内）
+    # 读取磁盘文件（该文件夹范围内）；键用 NFC 归一化，值保留磁盘原始路径
     disk_files = iter_folder_files(folder)
-    disk_by_path: Dict[str, Tuple[str, int]] = {p: (n, s) for p, n, s in disk_files}
+    disk_by_path: Dict[str, Tuple[str, int]] = {nfc(p): (n, s) for p, n, s in disk_files}
+    disk_raw_by_nfc: Dict[str, str] = {nfc(p): p for p, _, _ in disk_files}
 
-    # 读取DB记录（限定在该文件夹范围内）
+    # 读取DB记录（限定在该文件夹范围内）；键同样 NFC 归一化
     db_rows = load_db_records_for_folder(conn, folder)
-    db_by_path: Dict[str, sqlite3.Row] = {row["file_path"]: row for row in db_rows if row["file_path"]}
+    db_by_path: Dict[str, sqlite3.Row] = {nfc(row["file_path"]): row for row in db_rows if row["file_path"]}
 
     cur = conn.cursor()
 
@@ -308,8 +323,10 @@ def process_folder(
         if md5_updates and not dry_run:
             batch_update_md5(conn, md5_updates)
 
-    # 1) 处理磁盘上的文件：新增/未变/更新大小/移动
+    # 1) 处理磁盘上的文件：新增/未变/更新大小/移动（均按 NFC 键比对）
     for path, (name, size) in disk_by_path.items():
+        # 文件系统操作用磁盘原始路径，DB 写入用 NFC 规范形式
+        raw = disk_raw_by_nfc.get(path, path)
         row = db_by_path.get(path)
         if row:
             # 在库中存在该路径
@@ -328,7 +345,7 @@ def process_folder(
                 md5_existing = row["md5_hash"] or ""
                 if md5_existing:
                     try:
-                        ck = cache_key_for(path)
+                        ck = cache_key_for(raw)
                         if ck and ck not in cache:
                             cache[ck] = md5_existing
                     except Exception:
@@ -336,47 +353,65 @@ def process_folder(
             continue
 
         # 不在该路径：可能是新建或移动
+        # 未启用MD5时，首次遇到"将无MD5入库"的文件，询问用户是否补算（每个文件夹只问一次）
+        if not enable_md5 and not dry_run and compute_md5_for_new is None:
+            compute_md5_for_new = False
+            if ask_md5_missing:
+                size_gb = size / (1024 ** 3)
+                compute_md5_for_new = ask_md5_missing(
+                    f"发现新文件「{name}」({size_gb:.2f} GB)，未启用MD5，入库后将缺少MD5"
+                    f"（去重与移动检测依赖它）。\n\n是否为本文件夹的所有新文件计算MD5补足？\n"
+                    f"（需要对每个新文件全量读盘，SMB 上大文件较慢）"
+                )
+                if compute_md5_for_new:
+                    stats.md5_opted_in = True
+            elif progress:
+                progress("提示: 新文件未计算MD5（MD5开关未开启）；如需补算请启用MD5后重跑")
+        md5_active = enable_md5 or bool(compute_md5_for_new)
         moved = False
         match_row: Optional[sqlite3.Row] = None
-        if enable_md5:
+        if md5_active:
             # 复用缓存或串行计算
-            md5 = md5_with_cache(path, cache)
+            md5 = md5_with_cache(raw, cache)
             if progress:
                 progress(f"MD5: {name} -> {md5 or '计算失败'}")
             if md5:
                 # 一级策略：MD5匹配（最精准），处理多命中时优先同名
                 candidates = []
-                if md5_to_rows is not None:
+                if md5_to_rows:
                     candidates = md5_to_rows.get(md5, [])
                 else:
-                    # 回退到查询数据库
+                    # 回退到查询数据库（未预建映射时，如运行中才补算MD5的场景）
                     cur.execute("SELECT id, file_path, file_name, source_folder FROM videos WHERE md5_hash = ?", (md5,))
                     candidates = cur.fetchall()
                 # 仅考虑当前文件夹内的候选项
                 folder_prefix = folder.rstrip("/") + "/"
-                candidates = [r for r in candidates if (r["source_folder"] == folder) or ((r["file_path"] or "").startswith(folder_prefix))]
+                candidates = [r for r in candidates if (r["source_folder"] == folder) or (nfc(r["file_path"] or "").startswith(folder_prefix))]
                 if candidates:
-                    # 优先同名
-                    same_name = [r for r in candidates if (r["file_name"] or "") == name]
+                    # 优先同名（NFC 归一化后比较）
+                    same_name = [r for r in candidates if nfc(r["file_name"] or "") == name]
                     match_row = (same_name[0] if same_name else candidates[0])
         if match_row is None:
             # 二级回退：文件名 + 文件大小匹配，必要时再比对MD5以消歧
             # 注意：文件名匹配不依赖 enable_md5，确保即使不计算MD5也能检测移动
             candidates = []
-            if name_to_rows is not None:
+            if name_to_rows:
                 candidates = name_to_rows.get(name, [])
             else:
                 cur.execute("SELECT id, file_path, file_name, file_size, source_folder, md5_hash FROM videos WHERE file_name = ?", (name,))
                 candidates = cur.fetchall()
             # 仅考虑当前文件夹内的候选项，且文件大小必须一致（防止同名不同内容误匹配）
             folder_prefix = folder.rstrip("/") + "/"
-            candidates = [r for r in candidates if ((r["source_folder"] == folder) or ((r["file_path"] or "").startswith(folder_prefix))) and (r["file_size"] or 0) == size]
+            candidates = [r for r in candidates if ((r["source_folder"] == folder) or (nfc(r["file_path"] or "").startswith(folder_prefix))) and (r["file_size"] or 0) == size]
             if candidates:
                 if len(candidates) == 1:
                     match_row = candidates[0]
                 else:
-                    # 多命中时，如果已算MD5则用MD5消歧
-                    md5 = md5_with_cache(path, cache)
+                    # 多命中时，仅在MD5生效时才用MD5消歧（不额外读盘）
+                    if md5_active:
+                        md5 = md5_with_cache(raw, cache)
+                    else:
+                        md5 = None
                     if md5:
                         md5_filtered = [r for r in candidates if (r["md5_hash"] or "") == md5]
                         if md5_filtered:
@@ -389,6 +424,8 @@ def process_folder(
         if match_row:
             moved = True
             stats.moved_count += 1
+            if progress:
+                progress(f"移动: {match_row['file_name']} -> {name}")
             if not dry_run:
                 # 避免重复：若新路径已有记录则合并/删除重复ID
                 existing_new = db_by_path.get(path)
@@ -398,15 +435,21 @@ def process_folder(
                     "UPDATE videos SET file_path = ?, source_folder = ?, file_size = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
                     (path, folder, size, match_row["id"]),
                 )
+                # 记录已迁移的行：步骤2的幽灵删除基于运行前快照（旧行仍带旧路径），
+                # 不排除会把刚迁移的行误删
+                moved_ids.add(match_row["id"])
         else:
             # 作为新文件插入
             stats.new_count += 1
+            if progress:
+                progress(f"新增: {name} ({size / (1024 ** 3):.2f} GB)")
             if not dry_run:
                 # 插入包含丰富元数据，并同步抽取视频信息
-                duration, resolution = get_video_info(path)
+                duration, resolution = get_video_info(raw)
                 title, stars = parse_title_and_stars(name)
-                # 新建记录强制计算MD5（去重基础字段），不受enable_md5控制
-                md5_val = md5_with_cache(path, cache)
+                # MD5 跟随 enable_md5 开关（或用户运行中补算确认）：关闭时留空，
+                # 由 MD5 回填管线（video_md5.csv / nas_md5.py）补齐，避免 SMB 上全量读盘导致长时间无进度
+                md5_val = md5_with_cache(raw, cache) if md5_active else None
                 cur.execute(
                     """
                     INSERT OR IGNORE INTO videos (
@@ -418,7 +461,7 @@ def process_folder(
                     """,
                     (
                         path,
-                        name,
+                        nfc(name),
                         title,
                         stars,
                         size,
@@ -426,10 +469,10 @@ def process_folder(
                         md5_val or None,
                         duration,
                         resolution,
-                        datetime.fromtimestamp(os.path.getctime(path)).strftime(
+                        datetime.fromtimestamp(os.path.getctime(raw)).strftime(
                             "%Y-%m-%d %H:%M:%S"
                         )
-                        if os.path.exists(path)
+                        if os.path.exists(raw)
                         else None,
                     ),
                 )
@@ -437,15 +480,22 @@ def process_folder(
     # 2) 处理数据库中记录：磁盘不存在的视为删除
     # 注意：os.walk 可能因 NAS 延迟/权限问题跳过部分文件
     # 此处二次确认文件确实不存在再删除，避免误删后下次重新扫描
+    # NFC/NFD 双形式确认：SMB 上 listdir 形式与 DB 存储形式可能不一致
     if delete_missing:
         for row in db_rows:
             p = row["file_path"]
             if not p:
                 continue
-            if p not in disk_by_path:
-                if os.path.exists(p):
+            if row["id"] in moved_ids:
+                continue  # 已迁移到新路径，快照里的旧路径不算幽灵
+            if nfc(p) not in disk_by_path:
+                if (os.path.exists(p)
+                        or os.path.exists(unicodedata.normalize("NFC", p))
+                        or os.path.exists(unicodedata.normalize("NFD", p))):
                     continue
                 stats.deleted_count += 1
+                if progress:
+                    progress(f"删除记录: {row['file_name']} (磁盘已不存在)")
                 if not dry_run:
                     cur.execute("DELETE FROM videos WHERE id = ?", (row["id"],))
 
@@ -473,6 +523,7 @@ def run_fast_update(
     delete_missing: bool = True,
     quiet: bool = False,
     progress: Optional[Callable[[str], None]] = None,
+    ask_md5_missing: Optional[Callable[[str], bool]] = None,
 ) -> Dict[str, FolderStats]:
     conn = connect_db()
     # 去重并过滤不存在的路径
@@ -486,7 +537,8 @@ def run_fast_update(
         return {}
 
     cache = load_md5_cache() if enable_md5 else {}
-    md5_to_rows, name_to_rows = load_db_maps(conn) if enable_md5 else ({}, {})
+    # 映射始终预建：文件名+大小 移动检测不依赖 MD5 开关（此前关闭MD5时映射为空，移动检测失效）
+    md5_to_rows, name_to_rows = load_db_maps(conn)
 
     results: Dict[str, FolderStats] = {}
     for folder in target_folders:
@@ -502,11 +554,12 @@ def run_fast_update(
             md5_to_rows=md5_to_rows,
             name_to_rows=name_to_rows,
             progress=progress,
+            ask_md5_missing=ask_md5_missing,
         )
         results[folder] = stats
 
-    # 保存缓存（仅在开启MD5时）
-    if enable_md5 and not dry_run:
+    # 保存缓存（开启MD5，或运行中用户选择补算过）
+    if (enable_md5 or any(s.md5_opted_in for s in results.values())) and not dry_run:
         save_md5_cache(cache)
 
     # 自检:时间字段格式守卫(库内约定为 'YYYY-MM-DD HH:MM:SS' 本地文本)
