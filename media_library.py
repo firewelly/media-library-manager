@@ -1945,6 +1945,28 @@ class MediaLibrary:
 
             def worker():
                 try:
+                    def ask_md5_missing_gui(msg: str) -> bool:
+                        """worker线程里遇到新文件缺MD5时，调度到主线程弹窗询问用户是否补算。"""
+                        if cancel_var.get():
+                            return False
+                        result = {"v": False}
+                        done = threading.Event()
+
+                        def _ask():
+                            try:
+                                if cancel_var.get():
+                                    result["v"] = False
+                                else:
+                                    result["v"] = messagebox.askyesno("MD5缺失", msg, parent=progress_window)
+                            except Exception:
+                                result["v"] = False
+                            finally:
+                                done.set()
+
+                        progress_window.after(0, _ask)
+                        done.wait()
+                        return result["v"]
+
                     total = len(selected_folders)
                     for idx, folder in enumerate(selected_folders, start=1):
                         if cancel_var.get():
@@ -1961,6 +1983,7 @@ class MediaLibrary:
                             delete_missing=delete_missing_var.get(),
                             quiet=False,
                             progress=log_message,
+                            ask_md5_missing=ask_md5_missing_gui,
                         )
                         progress_var.set(idx / total * 100)
                     status_var.set("完成")
@@ -6905,10 +6928,17 @@ class MediaLibrary:
             context_menu.add_command(label=f"批量自动标签 ({len(selected_videos)}个文件)", 
                                    command=lambda: self.batch_auto_tag_selected_videos())
             context_menu.add_separator()
-            context_menu.add_command(label=f"批量JAVDB信息获取 ({len(selected_videos)}个文件)", 
+            context_menu.add_command(label=f"批量JAVDB信息获取 ({len(selected_videos)}个文件)",
                                    command=lambda: self.batch_javdb_info_selected_videos())
             context_menu.add_separator()
-            context_menu.add_command(label=f"批量更新元数据 ({len(selected_videos)}个文件)", 
+            # 批量导入NFO - NFO 与视频同目录，仅在线文件可读，与批量生成封面同样按在线数启用
+            if online_count > 0:
+                context_menu.add_command(label=f"批量导入NFO ({online_count}个在线文件)",
+                                       command=lambda: self.batch_import_nfo_selected_videos())
+            else:
+                context_menu.add_command(label=f"批量导入NFO (无在线文件)", state="disabled")
+            context_menu.add_separator()
+            context_menu.add_command(label=f"批量更新元数据 ({len(selected_videos)}个文件)",
                                    command=lambda: self.batch_update_metadata_selected_videos())
             context_menu.add_separator()
             context_menu.add_command(label=f"批量清理文件名 ({len(selected_videos)}个文件)", 
@@ -11236,106 +11266,148 @@ class MediaLibrary:
                 messagebox.showinfo("信息", "在选定库中没有在线且缺失信息的视频")
                 return
 
-            # 进度窗口
-            progress_window = tk.Toplevel(self.root)
-            progress_window.title("批量导入NFO信息（按库选择）")
-            progress_window.geometry("600x400")
-            progress_window.transient(self.root)
-            progress_window.grab_set()
-
-            progress_label = ttk.Label(progress_window, text="准备导入...")
-            progress_label.pack(pady=10)
-
-            progress_bar = ttk.Progressbar(progress_window, length=500, maximum=len(videos_to_process))
-            progress_bar.pack(pady=10)
-
-            log_frame = ttk.Frame(progress_window)
-            log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-            log_text = tk.Text(log_frame, height=15, width=70)
-            scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=log_text.yview)
-            log_text.configure(yscrollcommand=scrollbar.set)
-            log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-            def log_message(message):
-                log_text.insert(tk.END, message + "\n")
-                log_text.see(tk.END)
-                progress_window.update()
-
-            if skipped_libs:
-                log_message("跳过库: " + ", ".join(skipped_libs))
-
-            cancel_button = ttk.Button(progress_window, text="取消")
-            cancel_button.pack(pady=5)
-            self.cancel_import = False
-            def cancel_import():
-                self.cancel_import = True
-                cancel_button.config(text="关闭", command=progress_window.destroy)
-            cancel_button.config(command=cancel_import)
-
-            def import_thread():
-                try:
-                    imported_count = 0
-                    skipped_count = 0
-                    failed_count = 0
-                    all_unmatched_actors = []
-
-                    for i, (video_id, file_path, file_name) in enumerate(videos_to_process):
-                        if self.cancel_import:
-                            break
-                        progress_bar.config(value=i + 1)
-                        progress_label.config(text=f"处理: {file_name} ({i + 1}/{len(videos_to_process)})")
-
-                        try:
-                            ok, unmatched = self.auto_import_nfo_for_video(video_id, return_unmatched=True)
-                            if ok:
-                                imported_count += 1
-                                log_message(f"✓ 成功导入: {file_name}")
-                                if unmatched:
-                                    all_unmatched_actors.extend(unmatched)
-                            else:
-                                skipped_count += 1
-                                log_message(f"- 未找到可用的NFO: {file_name}")
-                        except Exception as e:
-                            failed_count += 1
-                            log_message(f"✗ 导入失败: {file_name}，错误: {str(e)}")
-
-                    progress_label.config(text="导入完成")
-                    log_message("\n=== 导入完成 ===")
-                    log_message(f"成功导入: {imported_count} 个")
-                    log_message(f"未找到NFO/跳过: {skipped_count} 个")
-                    log_message(f"失败: {failed_count} 个")
-
-                    # 去重并提示未匹配的演员
-                    all_unmatched_actors = list(dict.fromkeys(all_unmatched_actors))
-                    if all_unmatched_actors:
-                        log_message(f"\n⚠️ 以下演员未匹配到已有记录（已新建）:")
-                        for name in all_unmatched_actors:
-                            log_message(f"  - {name}")
-                        msg = (f"成功导入 {imported_count} 个，跳过 {skipped_count} 个，失败 {failed_count} 个。\n\n"
-                               f"以下 {len(all_unmatched_actors)} 个演员未匹配到已有记录（已新建），"
-                               f"如与已有演员是同一人，请手动合并：\n\n"
-                               + "\n".join(f"• {n}" for n in all_unmatched_actors[:20]))
-                        if len(all_unmatched_actors) > 20:
-                            msg += f"\n... 等共 {len(all_unmatched_actors)} 个"
-                        self.root.after(0, lambda: messagebox.showwarning("NFO导入完成（有未匹配演员）", msg))
-                    else:
-                        self.root.after(0, lambda: messagebox.showinfo(
-                            "NFO导入完成",
-                            f"成功导入 {imported_count} 个，跳过 {skipped_count} 个，失败 {failed_count} 个"))
-
-                    cancel_button.config(text="关闭", command=progress_window.destroy)
-                    self.root.after(100, self.load_videos)
-                except Exception as e:
-                    log_message(f"批量导入过程中发生错误: {str(e)}")
-                    cancel_button.config(text="关闭", command=progress_window.destroy)
-
-            thread = threading.Thread(target=import_thread, daemon=True)
-            thread.start()
+            self._run_nfo_import_with_progress(
+                videos_to_process, title="批量导入NFO信息（按库选择）",
+                skipped_note=("跳过库: " + ", ".join(skipped_libs)) if skipped_libs else None)
         except Exception as e:
             messagebox.showerror("错误", f"批量导入NFO信息失败: {str(e)}")
-    
+
+    def _run_nfo_import_with_progress(self, videos_to_process, title="批量导入NFO信息", skipped_note=None):
+        """为给定视频列表执行 NFO 导入并显示进度窗口（按库/按选中两条批量流程复用）"""
+        progress_window = tk.Toplevel(self.root)
+        progress_window.title(title)
+        progress_window.geometry("600x400")
+        progress_window.transient(self.root)
+        progress_window.grab_set()
+
+        progress_label = ttk.Label(progress_window, text="准备导入...")
+        progress_label.pack(pady=10)
+
+        progress_bar = ttk.Progressbar(progress_window, length=500, maximum=len(videos_to_process))
+        progress_bar.pack(pady=10)
+
+        log_frame = ttk.Frame(progress_window)
+        log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        log_text = tk.Text(log_frame, height=15, width=70)
+        scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=log_text.yview)
+        log_text.configure(yscrollcommand=scrollbar.set)
+        log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        def log_message(message):
+            log_text.insert(tk.END, message + "\n")
+            log_text.see(tk.END)
+            progress_window.update()
+
+        if skipped_note:
+            log_message(skipped_note)
+
+        cancel_button = ttk.Button(progress_window, text="取消")
+        cancel_button.pack(pady=5)
+        self.cancel_import = False
+        def cancel_import():
+            self.cancel_import = True
+            cancel_button.config(text="关闭", command=progress_window.destroy)
+        cancel_button.config(command=cancel_import)
+
+        def import_thread():
+            try:
+                imported_count = 0
+                skipped_count = 0
+                failed_count = 0
+                all_unmatched_actors = []
+
+                for i, (video_id, file_path, file_name) in enumerate(videos_to_process):
+                    if self.cancel_import:
+                        break
+                    progress_bar.config(value=i + 1)
+                    progress_label.config(text=f"处理: {file_name} ({i + 1}/{len(videos_to_process)})")
+
+                    try:
+                        ok, unmatched = self.auto_import_nfo_for_video(video_id, return_unmatched=True)
+                        if ok:
+                            imported_count += 1
+                            log_message(f"✓ 成功导入: {file_name}")
+                            if unmatched:
+                                all_unmatched_actors.extend(unmatched)
+                        else:
+                            skipped_count += 1
+                            log_message(f"- 未找到可用的NFO: {file_name}")
+                    except Exception as e:
+                        failed_count += 1
+                        log_message(f"✗ 导入失败: {file_name}，错误: {str(e)}")
+
+                progress_label.config(text="导入完成")
+                log_message("\n=== 导入完成 ===")
+                log_message(f"成功导入: {imported_count} 个")
+                log_message(f"未找到NFO/跳过: {skipped_count} 个")
+                log_message(f"失败: {failed_count} 个")
+
+                # 去重并提示未匹配的演员
+                all_unmatched_actors = list(dict.fromkeys(all_unmatched_actors))
+                if all_unmatched_actors:
+                    log_message(f"\n⚠️ 以下演员未匹配到已有记录（已新建）:")
+                    for name in all_unmatched_actors:
+                        log_message(f"  - {name}")
+                    msg = (f"成功导入 {imported_count} 个，跳过 {skipped_count} 个，失败 {failed_count} 个。\n\n"
+                           f"以下 {len(all_unmatched_actors)} 个演员未匹配到已有记录（已新建），"
+                           f"如与已有演员是同一人，请手动合并：\n\n"
+                           + "\n".join(f"• {n}" for n in all_unmatched_actors[:20]))
+                    if len(all_unmatched_actors) > 20:
+                        msg += f"\n... 等共 {len(all_unmatched_actors)} 个"
+                    self.root.after(0, lambda: messagebox.showwarning("NFO导入完成（有未匹配演员）", msg))
+                else:
+                    self.root.after(0, lambda: messagebox.showinfo(
+                        "NFO导入完成",
+                        f"成功导入 {imported_count} 个，跳过 {skipped_count} 个，失败 {failed_count} 个"))
+
+                cancel_button.config(text="关闭", command=progress_window.destroy)
+                self.root.after(100, self.load_videos)
+            except Exception as e:
+                log_message(f"批量导入过程中发生错误: {str(e)}")
+                cancel_button.config(text="关闭", command=progress_window.destroy)
+
+        thread = threading.Thread(target=import_thread, daemon=True)
+        thread.start()
+
+    def batch_import_nfo_selected_videos(self):
+        """批量导入NFO信息（针对列表中选中的视频，右键多选菜单入口）"""
+        try:
+            video_ids = []
+            for item in self.video_tree.selection():
+                try:
+                    video_ids.append(self.video_tree.item(item)['tags'][0])
+                except (IndexError, TypeError):
+                    continue
+            video_ids = list(dict.fromkeys(video_ids))
+            if not video_ids:
+                messagebox.showwarning("警告", "请先在列表中选择视频")
+                return
+
+            placeholders = ",".join("?" * len(video_ids))
+            self.cursor.execute(
+                f"SELECT id, file_path, file_name FROM videos WHERE id IN ({placeholders})",
+                video_ids)
+            rows = self.cursor.fetchall()
+            # NFO 与视频同目录，离线读不到：只处理在线的
+            videos_to_process = [(vid, path, name) for (vid, path, name) in rows if self.is_video_online(vid)]
+            offline_count = len(rows) - len(videos_to_process)
+            if not videos_to_process:
+                messagebox.showinfo("信息", "选中的视频均不在线，无法读取 NFO")
+                return
+
+            confirm = f"已选中 {len(rows)} 个视频，其中 {len(videos_to_process)} 个在线可导入"
+            if offline_count:
+                confirm += f"，{offline_count} 个离线将跳过"
+            confirm += "。\n\n是否开始批量导入NFO信息？"
+            if not messagebox.askyesno("确认", confirm):
+                return
+
+            self._run_nfo_import_with_progress(videos_to_process, title="批量导入NFO信息（选中文件）")
+        except Exception as e:
+            messagebox.showerror("错误", f"批量导入NFO信息失败: {str(e)}")
+
     def batch_import_javdb_for_no_title(self):
         """批量导入JAVDB信息 - 针对没有JAVDB标题的视频"""
         try:
