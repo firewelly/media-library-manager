@@ -31,7 +31,8 @@ import requests
 
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 from compare_actor_filmography import BASE
-from collect_missing_magnets import parse_detail, magnet_score, UA
+from collect_missing_magnets import parse_detail, UA
+from magnet_pref import magnet_score
 
 # 公共 UDP tracker（去重后并发查询，取最大值）
 UDP_TRACKERS = [

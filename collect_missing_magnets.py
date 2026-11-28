@@ -4,10 +4,10 @@
 收集「库外单体作品」磁力链接（按偏好优选）并复制到剪贴板
 ==========================================================
 
-偏好规则（用户设定）:
-  1. 有字幕的优先：``-UC``（无码破解+中字）> ``-C``（中字）
-  2. 其次无码（``-U``）
-  3. 再比码率/体积：4K > 高清/FHD > HD > 体积更大者
+偏好规则（用户设定，与 magnet_pref.py 保持一致）:
+  1. 有字幕的优先：``-UC``（无码破解+中字）> ``-C``（中字）> 「字幕/中字」标签
+  2. 无码破解类型：LTX破解 > 其他破解（``-U``/``-UC`` 等）> 有码原版
+  3. 再比清晰度/体积：1080p > 4K/720p > 8K不选；5–10GB 最佳，VR 放宽
 
 实现说明:
   - 详情页（/v/<id>）与演员页均可**匿名** requests 直接抓取（无需登录、无需浏览器），
@@ -115,66 +115,10 @@ def parse_detail(html):
     return solo, magnets
 
 
-def res_tier(name):
-    """分辨率偏好：1080p 最佳；720p/4K 可用；8K 及以上不选（用户设备 1080p–1440p）"""
-    up = (name or "").upper()
-    if "8K" in up:
-        return 0
-    if "1080" in up or "FHD" in up:
-        return 3
-    if "4K" in up or "2160" in up:
-        return 2                      # 4K 允许，但不比 1080p 优先
-    if "720" in up:
-        return 2
-    return 2                          # 名称未标注分辨率：中性
-
-
-def is_vr(name, code=""):
-    """VR 作品体积天生偏大，体积评分放宽"""
-    s = f"{name} {code}".upper()
-    return any(k in s for k in ("VR", "IPVR", "PRVR", "VRKM", "SAVR", "TMVR", "3DBD"))
-
-
-def size_tier(mb, vr=False):
-    """体积偏好：非 VR 以 5–10GB 最佳、>20GB 最后才选；VR 放宽到 5–25GB"""
-    if not mb:
-        return 2
-    gb = mb / 1024.0
-    if vr:
-        if 5 <= gb <= 25:
-            return 3
-        return 2 if gb <= 40 else 1
-    if 5 <= gb <= 10:
-        return 3
-    if 3 <= gb < 5 or 10 < gb <= 15:
-        return 2
-    if 2 <= gb < 3 or 15 < gb <= 20:
-        return 1
-    return 0
-
-
-def magnet_score(m):
-    """优选规则（用户设定，按优先级排序）:
-       1) **中文字幕**为第一优先级（``-UC`` 无码破解+中字 > ``-C`` 中字 > 有「字幕/中字」标签）
-       2) 其次看**清晰度**：1080p/FHD 最优，4K/720p 可用，8K 不考虑（设备 1080p–1440p）
-       3) 体积：5–10GB 最佳，>20GB 仅兜底；VR 类放宽到 5–25GB
-       4) 同为字幕/清晰度时，无码(U)、高清标签、体积更接近 7GB 者优先
-    """
-    name, up = m.get("name", ""), (m.get("name", "") or "").upper()
-    tags = " ".join(m.get("tags") or [])
-    is_uc = bool(re.search(r"[-_.]UC\b|UC\.|[\[（(]?UC[\]）)]", up))   # UC = 无码+中字（注意：单纯"无码破解"≠有字幕）
-    has_sub = bool(is_uc or re.search(r"[-_.]C\b|C\.", up) or "字幕" in tags
-                   or "中字" in tags or "中字" in name or "字幕" in name)
-    is_uncensored = bool(is_uc or re.search(r"[-_.]U\b|U\.", up)
-                         or any(k in name for k in ("无码", "無碼", "破解")))
-    quality = 4 if "4K" in up else (3 if ("高清" in tags or "FHD" in up) else (2 if "HD" in up else 1))
-    return (1 if has_sub else 0,                     # ① 中文字幕第一优先
-            1 if (has_sub and is_uc) else 0,          #    字幕类里 UC 略优
-            res_tier(name),                           # ② 清晰度（1080p > 4K/720p > 8K）
-            size_tier(m.get("size_mb", 0), is_vr(name)),   # ③ 体积合理
-            1 if is_uncensored else 0,
-            quality,
-            -(abs((m.get("size_mb", 0) or 0) - 7 * 1024)))
+# 优选评分统一收拢到 magnet_pref.py（本文件 re-export 兼容旧 import，
+# magnet_health_check.py 等直接 from magnet_pref import 更好）
+from magnet_pref import (magnet_score, res_tier, is_vr, size_tier,
+                         has_sub, is_uc_sub, is_ltx, crack_rank)
 
 
 def copy_to_clipboard(text):
@@ -317,7 +261,7 @@ def main():
             pass
     print("\n" + "=" * 64)
     print(f"命中: {len(results)} 部作品（库外{'全部' if args.all else '单体'} + 有磁链）")
-    print("选取规则: 字幕(UC>C) > 无码(U) > 4K/高清/大文件\n")
+    print("选取规则: 字幕(UC>C) > 破解(LTX>U>有码) > 1080p/4K > 体积(5-10GB, VR放宽)\n")
     for r in results:
         b = r["best"]
         gb = (b.get("size_mb") or 0) / 1024.0
