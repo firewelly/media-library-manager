@@ -59,7 +59,8 @@ def wait_model_rows(app, model, timeout_ms=60000):
 
 
 def section(title):
-    print(f"\n{'='*60}")    print(f"  {title}")
+    print(f"\n{'='*60}")
+    print(f"  {title}")
     print(f"{'='*60}")
 
 
