@@ -6,7 +6,7 @@ import sqlite3
 import hashlib
 from pathlib import Path
 
-DB_PATH = "/Users/firewell/bin/media/media_library.db"
+DB_PATH = "~/bin/media/media_library.db"
 TRASH_PATH = Path.home() / ".Trash"
 
 def get_md5(file_path):
@@ -94,7 +94,7 @@ def main():
     print("="*80)
     
     # 保存结果到文件
-    with open("/Users/firewell/bin/media/trash_check_result.txt", "w", encoding="utf-8") as f:
+    with open("~/bin/media/trash_check_result.txt", "w", encoding="utf-8") as f:
         f.write(f"检查结果:\n")
         f.write(f"  - 真正重复的（MD5和大小都匹配）: {len(true_duplicates)} 个\n")
         f.write(f"  - 仅MD5匹配（大小不同）: {len(md5_only_duplicates)} 个\n")
@@ -118,7 +118,7 @@ def main():
             f.write(f"  大小: {item['trash_size']:,} bytes\n")
             f.write(f"  MD5: {item['md5']}\n")
     
-    print(f"\n详细结果已保存到: /Users/firewell/bin/media/trash_check_result.txt")
+    print(f"\n详细结果已保存到: ~/bin/media/trash_check_result.txt")
 
 if __name__ == "__main__":
     main()

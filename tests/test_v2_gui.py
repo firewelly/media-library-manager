@@ -257,7 +257,7 @@ def test_import():
     win = MainWindow()
     flush_events(app, 500)
 
-    av_folder = "/Users/firewell/影视/AV"
+    av_folder = "~/影视/AV"
     if not os.path.exists(av_folder):
         test("AV 文件夹在线", False, f"{av_folder} 不存在")
         win.close()

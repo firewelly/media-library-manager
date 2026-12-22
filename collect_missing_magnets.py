@@ -16,9 +16,9 @@
     再逐条读详情页确认单体 + 优选磁链。
 
 用法:
-    python3 collect_missing_magnets.py  <actor>篠田ゆう --copy
+    python3 collect_missing_magnets.py <actor> 篠田ゆう --copy
     python3 collect_missing_magnets.py 篠田ゆう --copy --max-details 300
-    python3 collect_missing_magnets.py  <actor>--with-comments --out /tmp/list.txt
+    python3 collect_missing_magnets.py <actor> --with-comments --out /tmp/list.txt
 """
 
 import os

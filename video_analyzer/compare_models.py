@@ -103,8 +103,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("用法: python compare_models.py <视频路径> [帧数]")
         print("\n示例:")
-        print("python compare_models.py '/Users/firewell/影视/国产mac/测试视频.mp4'")
-        print("python compare_models.py '/Users/firewell/影视/国产mac/测试视频.mp4' 30")
+        print("python compare_models.py '~/影视/国产mac/测试视频.mp4'")
+        print("python compare_models.py '~/影视/国产mac/测试视频.mp4' 30")
         sys.exit(1)
     
     video_path = sys.argv[1]

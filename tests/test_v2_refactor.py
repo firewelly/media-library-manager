@@ -11,7 +11,7 @@ v2 重构功能测试 —— 覆盖审计修复的全部代码路径。
     6. 导入流程验证
 
 运行：
-    cd /Users/firewell/bin/media
+    cd ~/bin/media
     python3 tests/test_v2_refactor.py
 """
 
@@ -579,7 +579,7 @@ def test_import_flow():
 
     # 确认 AV 文件夹未入库的文件
     import os
-    av_folder = "/Users/firewell/影视/AV"
+    av_folder = "~/影视/AV"
     if not os.path.exists(av_folder):
         test("AV 文件夹在线", False, f"{av_folder} 不存在")
         win.close()

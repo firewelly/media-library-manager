@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """把本地文件上传到 DXP4800：python3 nas_put.py <本地路径> <远端路径>"""
 import json
+import os
 import subprocess
 import sys
 
-CONF = '/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config/nas/dxp4800/overview.json'
+CONF = os.environ.get('MACMGT_CONFIG_DIR') or os.path.expanduser('~/OneDrive/bioinfo/MacMgt/config/nas/dxp4800/overview.json')
 
 
 def main():

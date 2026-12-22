@@ -29,9 +29,9 @@ NEW_VOCAB_FILE = "video_analyzer/vocabulary_tags.txt"
 
 # 本机文件夹
 LOCAL_FOLDERS = [
-    '/Users/firewell/影视/AV',
-    '/Users/firewell/影视/国产mac',
-    '/Users/firewell/Downloads/mp42',
+    '~/影视/AV',
+    '~/影视/国产mac',
+    '~/Downloads/mp42',
 ]
 
 

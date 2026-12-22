@@ -589,8 +589,8 @@ def main():
     
     if not os.path.exists(default_db_path):
          possible_paths = [
-             "/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/media/media_library.db",
-             "/Users/firewell/Library/CloudStorage/OneDrive-个人/bioinfo/media/media_library.db"
+             "~/OneDrive/bioinfo/media/media_library.db",
+             "~/OneDrive/bioinfo/media/media_library.db"
          ]
          for p in possible_paths:
              if os.path.exists(p):
@@ -644,8 +644,8 @@ def main():
     print("0. 处理所有在线文件夹 (默认)")
     for i, folder in enumerate(folders, 1):
         # 显示更友好的文件夹名称
-        if folder.startswith("/Users/firewell/"):
-            display_name = folder.replace("/Users/firewell/", "~/")
+        if folder.startswith("~/"):
+            display_name = folder.replace("~/", "~/")
         elif folder.startswith("/Volumes/"):
             volume_name = folder.split('/')[2] if len(folder.split('/')) > 2 else "Volume"
             display_name = f"[NAS] {volume_name}"

@@ -5787,8 +5787,8 @@ class ActorDetailWindow(QDialog):
         # 兼容性检查：如果相对路径不存在，尝试硬编码路径
         if not os.path.exists(self.default_avatar_path):
             possible_paths = [
-                '/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/media/covers/default.JPEG',
-                '/Users/firewell/Library/CloudStorage/OneDrive-个人/bioinfo/media/covers/default.JPEG'
+                '~/OneDrive/bioinfo/media/covers/default.JPEG',
+                '~/OneDrive/bioinfo/media/covers/default.JPEG'
             ]
             for p in possible_paths:
                 if os.path.exists(p):

@@ -9127,7 +9127,7 @@ class MediaLibrary:
                                     messagebox.showwarning("无法处理",
                                         f"共找到 {len(all_videos)} 个无标签视频，但 {unreachable} 个文件路径当前全部不可达。\n\n"
                                         "可能原因：\n"
-                                        "1. NAS 卷未挂载（无标签视频多为 /Volumes/Video、 /Volumes/NAS_VOL1等路径）\n"
+                                        "1. NAS 卷未挂载（无标签视频多为 /Volumes/Video、/Volumes/NAS_VOL1 等路径）\n"
                                         "2. 本地目录被重命名或移动（例如 影视/国产mac 已改名为 影视/!国产mac）\n\n"
                                         "请先挂载 NAS 或修正文件路径后重试。")
                             except Exception:
@@ -12053,8 +12053,8 @@ class ActorDetailWindow:
         # 兼容性检查：如果相对路径不存在，尝试硬编码路径
         if not os.path.exists(self.default_avatar_path):
             possible_paths = [
-                '/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/media/covers/default.JPEG',
-                '/Users/firewell/Library/CloudStorage/OneDrive-个人/bioinfo/media/covers/default.JPEG'
+                '~/OneDrive/bioinfo/media/covers/default.JPEG',
+                '~/OneDrive/bioinfo/media/covers/default.JPEG'
             ]
             for p in possible_paths:
                 if os.path.exists(p):

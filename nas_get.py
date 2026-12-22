@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """从 DXP4800 取回文件：python3 nas_get.py <远端路径> <本地路径>"""
 import json
+import os
 import subprocess
 import sys
 
-CONF = '/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config/nas/dxp4800/overview.json'
+CONF = os.environ.get('MACMGT_CONFIG_DIR') or os.path.expanduser('~/OneDrive/bioinfo/MacMgt/config/nas/dxp4800/overview.json')
 
 
 def main():

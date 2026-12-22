@@ -303,7 +303,7 @@ def do_concat_merge(conn, cur, rows, args):
     with open(list_file, "w", encoding="utf-8") as f:
         for p in parts:
             f.write("file '%s'\n" % p.replace("'", "'\\''"))
-    tmp_out = out_path + ".partial"
+    tmp_out = out_path + ".partial" + ext
     res = subprocess.run(
         [FFMPEG, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_file,
          "-c", "copy", "-movflags", "+faststart", tmp_out],

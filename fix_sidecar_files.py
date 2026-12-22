@@ -12,7 +12,7 @@ import shutil
 import sys
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'media_library.db')
-AV_DIR = '/Users/firewell/影视/AV'
+AV_DIR = '~/影视/AV'
 NAS_BASE = '/Volumes/Video'
 
 # 刮削文件扩展名
@@ -23,8 +23,8 @@ SIDECAR_NAMES = ('poster.jpg', 'fanart.jpg', 'movie.nfo')
 def find_nas_target_dir(cursor, local_dir):
     """根据本地目录路径，找到NAS上对应的目标目录"""
     # 提取演员文件夹和番号文件夹
-    # 例如: /Users/firewell/影视/AV/#整理完成/桜空もも/IPZZ-719-C ...
-    # 需要找到: /Volumes/Video/usr/桜空もも/ 或 /Volumes/Video/JAV/桜空もも/
+    # 例如: ~/影视/AV/#整理完成/<actor>/<CODE>-xxx ...
+    # 需要找到: /Volumes/Video/usr/<actor>/ 或 /Volumes/Video/JAV/<actor>/
     
     parts = local_dir.split('/')
     # 找到 #整理完成 之后的部分

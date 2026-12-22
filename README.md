@@ -171,10 +171,10 @@ python media_library_v2.py         # PySide6 v2（推荐·双主题·高性能�
 
 ```bash
 # 全量补标签（流水线模式，帧提取串行+API并行）
-cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --verbose
+cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --verbose
 
 # 测试模式（处理10个视频）
-cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --limit 10 --verbose
+cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --limit 10 --verbose
 ```
 
 > `--workers` 限制同时等待API响应的线程数（建议10）。帧提取始终单线程串行，不抢占CPU。
@@ -210,7 +210,7 @@ python3 javdb_information_updater.py [选项]
 
 #### 选项说明
 
-- `--code <番号>`: 按番号刷新特定视频，如 `--code ADN-347`
+- `--code <番号>`: 按番号刷新特定视频，如 `--code ABC-123`
 - `--refresh-all`: 刷新所有视频信息，包括已更新的视频
 - `--test`: 测试模式
 - `--test-folder <路径>`: 测试文件夹路径
@@ -220,13 +220,13 @@ python3 javdb_information_updater.py [选项]
 #### 1. 按番号刷新特定视频
 
 ```bash
-python3 javdb_information_updater.py --code ADN-347
+python3 javdb_information_updater.py --code ABC-123
 ```
 
 这个命令会：
 - 启动浏览器并检查登录状态
 - 如果未登录，会提示您手动登录
-- 自动搜索并更新番号为ADN-347的视频信息
+- 自动搜索并更新番号为ABC-123的视频信息
 
 #### 2. 刷新所有视频信息
 
@@ -258,7 +258,7 @@ python3 javdb_information_updater.py
 python3 test_refresh_by_code.py [番号]
 ```
 
-如果不提供番号参数，默认会测试ADN-347。
+如果不提供番号参数，默认会测试ABC-123。
 
 ### ⚠️ 注意事项
 
@@ -290,7 +290,7 @@ python3 nas_javdb_updater.py [选项]
 
 #### 选项说明
 
-- `--code <番号>`: 按番号刷新特定视频，如 `--code ADN-347`
+- `--code <番号>`: 按番号刷新特定视频，如 `--code ABC-123`
 - `--refresh-all`: 刷新所有视频信息，包括已更新的视频
 - `--test`: 测试模式
 - `--test-folder <路径>`: 测试文件夹路径
@@ -317,7 +317,7 @@ python3 nas_javdb_updater.py --no-proxy --test --test-folder /Volumes/app/usr
 ```python
 FOLDERS = {
     12: "/Volumes/app/usr",
-    16: "/Volumes/NAS_VOL2/JAV_H530",
+    16: "/Volumes/NAS_VOL2/JAV_VOL",
     28: "/Volumes/JAV_HDD",
 }
 for fid, fpath in FOLDERS.items():

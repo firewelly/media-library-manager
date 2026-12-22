@@ -2,7 +2,7 @@
 # 本机守望：等 DXP4800 上的搬运流水线结束，取回账本与探测结果，自动入库；
 # 入库成功后再删除 U 盘上的源文件（只删目标存在且大小一致的）。
 # 用 nohup 启动，日志见 black_import_watch.log。
-cd /Users/firewell/bin/media || exit 1
+cd ~/bin/media || exit 1
 LOG=black_import_watch.log
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }

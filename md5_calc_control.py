@@ -25,7 +25,7 @@ import time
 
 # 配置
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'media_library.db')
-CREDENTIAL_FILE = '/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config/nas/dx4600/overview.json'
+CREDENTIAL_FILE = os.environ.get('MACMGT_CONFIG_DIR') or os.path.expanduser('~/OneDrive/bioinfo/MacMgt/config/nas/dx4600/overview.json')
 WORK_DIR = '/tmp/md5_calc'
 NAS_WORK_DIR = '/tmp/md5_calc'
 

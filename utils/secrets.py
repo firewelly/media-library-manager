@@ -9,8 +9,8 @@
 
 配置目录解析顺序:
     1. 环境变量 ``MACMGT_CONFIG_DIR``
-    2. ~/Library/CloudStorage/OneDrive-个人/bioinfo/MacMgt/config
-    3. ~/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config
+    2. ~/MacMgt/config
+    3. ~/MacMgt/config
     4. ~/OneDrive/bioinfo/MacMgt/config
 
 用法:
@@ -24,8 +24,7 @@ import glob
 
 _ENV_FILES = ("media-library.env", "skills-api-keys.env")
 _CANDIDATE_DIRS = (
-    os.path.expanduser("~/Library/CloudStorage/OneDrive-个人/bioinfo/MacMgt/config"),
-    os.path.expanduser("~/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config"),
+    os.path.expanduser("~/MacMgt/config"),
     os.path.expanduser("~/OneDrive/bioinfo/MacMgt/config"),
 )
 

@@ -76,8 +76,8 @@ if __name__ == "__main__":
     # 简单的兼容性检查 - 如果文件不存在，尝试硬编码路径
     if not os.path.exists(files[0]):
         possible_roots = [
-            "/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/media",
-            "/Users/firewell/Library/CloudStorage/OneDrive-个人/bioinfo/media"
+            "~/OneDrive/bioinfo/media",
+            "~/OneDrive/bioinfo/media"
         ]
         for root in possible_roots:
              candidate = os.path.join(root, "media_library.py")

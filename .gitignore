@@ -192,3 +192,35 @@ domain_backup_*/
 
 # 旧封面占位目录（本地资源）
 covers/
+
+# 2026-12-22 隐私整理：个人工作文档/启动器/一次性脚本/数据目录（仅本地保留）
+Media Library.app/
+Media Library v2.app/
+docker/backend/obs/
+Driver_Notes/
+vid_fp_work/
+actor_dual_links_plan.md
+scrape_import_integration_plan.md
+fix_column_resize_plan.md
+doc/README_bilingual.md
+doc/README_bilingual.html
+doc/development_notes.md
+doc/fixed_vs_main_audit.md
+doc/tk_column_resize_fix_report.md
+doc/nfo_import_status_summary.md
+doc/完整文档索引.md
+doc/开发日志_2026年6月-8月.md
+doc/审计-时间字段格式-20261027.md
+doc/文档系统更新报告.md
+doc/项目总结.md
+doc/task.md
+doc/python_scripts_task_list.md
+doc/javdb_title_mapping_analysis.md
+doc/javdb_title_mapping_solutions.md
+doc/pyside_menu_comparison.md
+doc/pyside_missing_features.md
+doc/复制JavSP到功能文档.md
+doc/PySide6版本添加迁移JAVSP和复制JAVSP功能实现指南.md
+doc/README_JAVDB_IMPROVEMENTS.md
+*.bundle
+video_analyzer/test_30frames.py

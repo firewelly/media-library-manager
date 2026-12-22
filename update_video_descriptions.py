@@ -230,8 +230,8 @@ def main():
     
     if not os.path.exists(csv_path):
         possible_paths = [
-            "/Users/firewell/Library/CloudStorage/OneDrive-Personal/bioinfo/media/analysis_out.csv",
-            "/Users/firewell/Library/CloudStorage/OneDrive-个人/bioinfo/media/analysis_out.csv"
+            "~/OneDrive/bioinfo/media/analysis_out.csv",
+            "~/OneDrive/bioinfo/media/analysis_out.csv"
         ]
         for p in possible_paths:
             if os.path.exists(p):

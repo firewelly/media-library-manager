@@ -177,7 +177,7 @@ def transcribe_audio(audio_path: str, language: str = "auto", model_path: str = 
         
         # 设置模型路径
         if model_path is None:
-            model_path = "/Users/firewell/.lmstudio/models/mlx-community/whisper-large-v3-turbo"
+            model_path = "~/.lmstudio/models/mlx-community/whisper-large-v3-turbo"
         
         print(f"正在使用 MLX-Whisper 转录音频...")
         print(f"模型路径: {model_path}")
@@ -352,7 +352,7 @@ def main():
     parser.add_argument('--keep-audio', action='store_true',
                        help='保留提取的音频文件')
     parser.add_argument('--model-path', 
-                       default="/Users/firewell/.lmstudio/models/mlx-community/whisper-large-v3-turbo",
+                       default="~/.lmstudio/models/mlx-community/whisper-large-v3-turbo",
                        help='Whisper模型路径')
     
     args = parser.parse_args()

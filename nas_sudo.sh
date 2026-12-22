@@ -2,7 +2,7 @@
 # 在 DXP4800 上以 sudo 执行命令。
 # 密码经 ssh 的 stdin 传给远端 sudo -S，不出现在命令行/进程表里。
 # 用法: ./nas_sudo.sh 'umount /mnt/@usb/sde2'
-CONF="$HOME/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config/nas/dxp4800/overview.json"
+CONF="${MACMGT_CONFIG_DIR:-$HOME/OneDrive/bioinfo/MacMgt/config}/nas/dxp4800/overview.json"
 if [ ! -f "$CONF" ]; then echo "未找到凭证配置: $CONF" >&2; exit 1; fi
 
 CRED=$(python3 - "$CONF" <<'PY'

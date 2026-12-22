@@ -1,9 +1,9 @@
 #!/bin/bash
 # 挂载 DXP4800 NAS 的 Video 共享
 # 凭证从外部配置读取，不写死在脚本里
-# 配置路径：~/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config/nas/dxp4800/overview.json
+# 配置路径：~/MacMgt/config/nas/dxp4800/overview.json
 
-CONF="$HOME/Library/CloudStorage/OneDrive-Personal/bioinfo/MacMgt/config/nas/dxp4800/overview.json"
+CONF="${MACMGT_CONFIG_DIR:-$HOME/OneDrive/bioinfo/MacMgt/config}/nas/dxp4800/overview.json"
 
 if [ ! -f "$CONF" ]; then
     echo "未找到凭证配置: $CONF"

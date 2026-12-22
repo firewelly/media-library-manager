@@ -82,27 +82,27 @@ export SILICONFLOW_API_KEY="你的SiliconFlow密钥"
 
 2. 运行主脚本（需提供数据库路径）
    ```bash
-   cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --verbose
+   cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --verbose
    ```
 
 3. **推荐：流水线模式全量补标签（帧提取串行 + API并行，速度提升3-5倍）**
    ```bash
-   cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --verbose
+   cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --verbose
    ```
 
 4. 测试模式（只处理10个视频）
    ```bash
-   cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --limit 10 --verbose
+   cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --limit 10 --verbose
    ```
 
 5. 指定数据库路径
    ```bash
-   cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --db "/path/to/media_library.db" --pipeline --workers 10 --verbose
+   cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --db "/path/to/media_library.db" --pipeline --workers 10 --verbose
    ```
 
 6. 跳过交互直接处理所有在线文件夹
    ```bash
-   cd /Users/firewell/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --all --verbose
+   cd ~/bin/media/video_analyzer && python3 production_video_analyzer_fixed.py --pipeline --workers 10 --all --verbose
    ```
 
 ## 参数说明

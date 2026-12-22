@@ -14,9 +14,9 @@
   4. 输出：JavDB 总数 / 本地已有 / 缺失清单（可只输出缺失）。
 
 用法:
-    python3 compare_actor_filmography.py 美乃すずめ
-    python3 compare_actor_filmography.py  <actor>--all-works        # 不加单体筛选
-    python3 compare_actor_filmography.py  <actor>--missing-only --limit 60
+    python3 compare_actor_filmography.py <actor>
+    python3 compare_actor_filmography.py <actor> --all-works        # 不加单体筛选
+    python3 compare_actor_filmography.py <actor> --missing-only --limit 60
 """
 
 import os
