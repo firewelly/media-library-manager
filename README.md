@@ -147,6 +147,7 @@ python media_library_v2.py         # PySide6 v2（推荐·双主题·高性能�
 - **`nas_run.sh` / `nas_get.py` / `nas_put.py`**: NAS（DXP4800）运维三件套，SSH 执行/取/传文件，凭据运行时从配置读取。
 - **`nas_move_*.py` / `db_apply_*.py` / `merge_videos.py`**: NAS 媒体库迁移、转码/迁移结果回写数据库、视频重合比对。
 - **`magnet_health_check.py`**: 磁链健康检查与规则优选复制（支持 JavBus 回退）。
+- **`video_curation/`**: 视频清理、去重、合集重剪与合并入库工具包（逐帧覆盖率比对、keep/replace/merge/import 决策、ffmpeg 归一化合并、星数/标签继承规则）。详见 [`video_curation/README.md`](video_curation/README.md)。
 
 ### 🔬 基于 AI 的视频内容分析（video_analyzer/）
 
