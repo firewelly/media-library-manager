@@ -171,7 +171,7 @@ QHeaderView::section:hover { color: @@text_1@@; }
 /* ==================== 详情面板 ==================== */
 #detailPanel {
     background: @@bg_panel_solid@@;
-    border-left: 1px solid @@border@@;
+    border-top: 1px solid @@border@@;
 }
 #detailPanel QLabel { background: transparent; }
 #coverLabel {
@@ -181,7 +181,7 @@ QHeaderView::section:hover { color: @@text_1@@; }
 #detailTitle {
     font-size: 16px; font-weight: 700; color: @@text_1@@;
 }
-#detailSub { color: @@text_3@@; font-size: 12px; }
+#detailSub { color: @@text_3@@; font-size: 11px; }
 #detailKey { color: @@text_3@@; font-size: 12px; }
 #detailValue { color: @@text_1@@; font-size: 12px; }
 #detailValueMono {
@@ -189,7 +189,40 @@ QHeaderView::section:hover { color: @@text_1@@; }
     font-family: @@font_mono@@;
 }
 #detailSectionTitle {
-    color: @@text_3@@; font-size: 12px; font-weight: 500;
+    color: @@text_3@@; font-size: 11px; font-weight: 600;
+    padding: 2px 0;
+}
+#detailFormLabel {
+    color: @@text_3@@; font-size: 12px;
+}
+#detailHint {
+    color: @@text_3@@; font-size: 11px;
+    background: transparent;
+}
+#detailTitleEdit {
+    font-size: 14px; font-weight: 600;
+}
+#detailMetaScroll, #detailMetaBody, #detailMetaCol {
+    background: transparent;
+    border: none;
+}
+#detailMetaBody QLineEdit {
+    padding: 3px 8px;
+    border-radius: 6px;
+    min-height: 22px;
+    max-height: 24px;
+}
+#detailMetaBody QPlainTextEdit {
+    padding: 4px 8px;
+    border-radius: 6px;
+}
+QLineEdit[role="readonly"] {
+    background: @@bg_active@@;
+    color: @@text_2@@;
+}
+#actorLink {
+    color: @@accent@@;
+    text-decoration: underline;
 }
 #detailResBadge {
     background: @@bg_active@@;

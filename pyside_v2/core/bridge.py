@@ -736,18 +736,23 @@ class MediaLibraryCore:
         return None
 
     def get_optimized_ffmpeg_cmd(self, input_path, output_path, seek_time="00:00:10"):
-        """获取优化的FFmpeg命令（包含GPU加速）
+        """获取优化的FFmpeg命令（可用时启用GPU解码）
 
         注：v1 中此方法定义了两次，运行时后定义的覆盖前者，此处保留生效版本。
+        detect_gpu_acceleration() 返回信息字典，必须取其中的 hwaccel 名称；
+        且 -hwaccel 是输入选项，必须放在 -i 之前，否则 ffmpeg 无法识别。
         """
         ffmpeg_cmd = self.get_ffmpeg_command()
         if not ffmpeg_cmd:
             return None
 
-        # 检测GPU加速
-        hwaccel = self.detect_gpu_acceleration()
+        # 检测GPU加速（返回 dict：{available, hwaccel, ...}）
+        hw_info = self.detect_gpu_acceleration()
+        hwaccel = hw_info.get("hwaccel") if isinstance(hw_info, dict) else hw_info
 
         cmd = [ffmpeg_cmd]
+        if hwaccel:
+            cmd.extend(["-hwaccel", str(hwaccel)])
 
         # 添加输入参数
         cmd.extend(["-i", input_path])
@@ -758,14 +763,12 @@ class MediaLibraryCore:
         # 添加帧数限制
         cmd.extend(["-vframes", "1"])
 
-        # 添加GPU加速参数
-        if hwaccel:
-            cmd.extend(["-hwaccel", hwaccel])
-            if hwaccel == "videotoolbox":
-                cmd.extend(["-pix_fmt", "yuv420p"])
+        # videotoolbox 解码输出需要 yuv420p 才能编码为 jpeg
+        if hwaccel == "videotoolbox":
+            cmd.extend(["-pix_fmt", "yuv420p"])
 
-        # 添加输出路径
-        cmd.extend(["-y", output_path])
+        # 输出格式 + 输出路径
+        cmd.extend(["-f", "image2", "-y", output_path])
 
         return cmd
 
@@ -1010,48 +1013,40 @@ class MediaLibraryCore:
         return "(" + " OR ".join(parts) + ")", params
 
     def process_single_filename(self, filename):
-        """处理单个文件名，基于cfn4.py的逻辑"""
+        """处理单个文件名，基于 cfn4.py 的逻辑（对齐 Tk 版）。"""
         import re
 
-        # 获取文件名和后缀
         filename_no_ext, ext = os.path.splitext(filename)
-
-        # 去除开头和结尾的句号
         filename_no_ext = filename_no_ext.strip('.')
+        new_filename = filename_no_ext.upper() + ext.lower()
 
-        # 将文件名转换为大写
-        filename_upper = filename_no_ext.upper()
-
-        # 将后缀转换为小写
-        ext_lower = ext.lower()
-
-        # 构建新的文件名
-        new_filename = filename_upper + ext_lower
-
-        # 去掉空格
         if " " in new_filename:
             new_filename = new_filename.replace(" ", "")
+        for literal in ("CHINESEHOMEMADEVIDEO", "_CHINESE_HOMEMADE_VIDEO",
+                        "HHD800.COM@", "WOXAV.COM@"):
+            new_filename = new_filename.replace(literal, "")
 
-        # 去掉常见垃圾字符
-        garbage_patterns = [
-            "CHINESEHOMEMADEVIDEO", "_CHINESE_HOMEMADE_VIDEO",
-            "HHD800.COM@", "WOXAV.COM@",
-            r"\[.*?\]", r"\(.*?\)", r"\{.*?\}",  # 去掉括号内容
-            r"【.*?】",  # 去掉中文括号内容
-        ]
+        # 括号内容（[] () {} 【】）
+        if "【" in new_filename and "】" in new_filename:
+            new_filename = re.sub(r"(【.*?】)", "", new_filename)
+        new_filename = re.sub(
+            r"[\[\【\(\（][^)）].*?[\）\)\】\]]", "", new_filename)
+        new_filename = re.sub(
+            r"[\[\【\(\（][^)）].*?\.", "", new_filename)
+        if "「" in new_filename and "」" in new_filename:
+            new_filename = re.sub(r"「.*?」", "", new_filename)
+        if "『" in new_filename and "』" in new_filename:
+            new_filename = re.sub(r"『.*?』", "", new_filename)
 
-        for pattern in garbage_patterns:
-            if pattern.startswith("r"):
-                # 处理正则转义
-                p = pattern[1:] if pattern.startswith("r") else pattern
-                new_filename = re.sub(p, "", new_filename)
-            else:
-                new_filename = new_filename.replace(pattern, "")
+        # 去掉网址名称格式
+        new_filename = re.sub(
+            r"(?:WWW\.)?[A-Z0-9]+\.(COM|NET|ORG|CN|CC|ME)", "", new_filename)
+        new_filename = re.sub(r"\.{2,}", "", new_filename)
 
-        # 去掉多余的下划线和连字符
+        filename_part, ext_part = os.path.splitext(new_filename)
+        new_filename = filename_part.strip('.') + ext_part
         new_filename = re.sub(r"_+", "_", new_filename)
         new_filename = re.sub(r"-+", "-", new_filename)
-
         return new_filename
 
     def handle_filename_conflict(self, file_path):
@@ -1439,7 +1434,8 @@ class MediaLibraryCore:
             return False, f"导入NFO文件失败: {str(e)}"
 
     def generate_thumbnail_for_video(self, video_path, output_path=None, seek_time="00:00:10"):
-        """为指定视频生成缩略图"""
+        """为指定视频生成缩略图（硬件加速失败时自动回退软解重试）"""
+        temp_created = False
         try:
             if not os.path.exists(video_path):
                 return False, "视频文件不存在"
@@ -1449,6 +1445,7 @@ class MediaLibraryCore:
                 import tempfile
                 with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp_file:
                     output_path = tmp_file.name
+                temp_created = True
 
             # 获取FFmpeg命令
             ffmpeg_cmd = self.get_optimized_ffmpeg_cmd(video_path, output_path, seek_time)
@@ -1459,11 +1456,33 @@ class MediaLibraryCore:
             result = subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
             if result.returncode == 0 and os.path.exists(output_path):
                 return True, output_path
-            else:
-                error_msg = result.stderr if result.stderr else "未知错误"
-                return False, f"生成缩略图失败: {error_msg}"
+
+            # 硬件加速解码失败时回退到纯软件解码重试一次
+            if "-hwaccel" in ffmpeg_cmd:
+                ffmpeg_cmd = self.get_ffmpeg_command()
+                if ffmpeg_cmd:
+                    fallback_cmd = [
+                        ffmpeg_cmd, "-i", video_path, "-ss", seek_time,
+                        "-vframes", "1", "-f", "image2", "-y", output_path,
+                    ]
+                    result = subprocess.run(fallback_cmd, capture_output=True, text=True)
+                    if result.returncode == 0 and os.path.exists(output_path):
+                        return True, output_path
+
+            error_msg = result.stderr if result.stderr else "未知错误"
+            if temp_created:
+                try:
+                    os.unlink(output_path)
+                except OSError:
+                    pass
+            return False, f"生成缩略图失败: {error_msg}"
 
         except Exception as e:
+            if temp_created and output_path:
+                try:
+                    os.unlink(output_path)
+                except OSError:
+                    pass
             return False, f"生成缩略图异常: {str(e)}"
 
     # ---- 导入视频所需的本地实现（避免 gui_adapter 桥接参数注入 bug）----
@@ -1528,26 +1547,7 @@ class MediaLibraryCore:
 
     def process_filename(self, filename):
         """清理文件名（大写化、去垃圾字符）。本地实现，对齐 Tk process_filename。"""
-        import re
-        filename_no_ext, ext = os.path.splitext(filename)
-        filename_no_ext = filename_no_ext.strip('.')
-        new_filename = filename_no_ext.upper() + ext.lower()
-        if " " in new_filename:
-            new_filename = new_filename.replace(" ", "")
-        garbage = [
-            "CHINESEHOMEMADEVIDEO", "_CHINESE_HOMEMADE_VIDEO",
-            "HHD800.COM@", "WOXAV.COM@",
-            r"\[.*?\]", r"\(.*?\)", r"\{.*?\}", r"【.*?】",
-        ]
-        for pattern in garbage:
-            if pattern.startswith("r"):
-                p = pattern[1:]
-                new_filename = re.sub(p, "", new_filename)
-            else:
-                new_filename = new_filename.replace(pattern, "")
-        new_filename = re.sub(r"_+", "_", new_filename)
-        new_filename = re.sub(r"-+", "-", new_filename)
-        return new_filename
+        return self.process_single_filename(filename)
 
     def resolve_filename_conflict(self, target_path):
         """文件名冲突时加序号。本地实现。"""
@@ -1710,16 +1710,62 @@ class MediaLibraryCore:
         self.conn.commit()
 
     def update_tag(self, old_name, new_name):
-        """重命名标签。"""
-        self.cursor.execute(
-            "UPDATE tags SET tag_name=? WHERE tag_name=?",
-            (new_name, old_name)
-        )
+        """重命名标签（同步 tags 与 javdb_tags，合并已存在的新名）。"""
+        if not new_name or new_name == old_name:
+            return
+        try:
+            self.cursor.execute("SELECT id FROM tags WHERE tag_name=?", (new_name,))
+            if self.cursor.fetchone():
+                self.cursor.execute("DELETE FROM tags WHERE tag_name=?", (old_name,))
+            else:
+                self.cursor.execute(
+                    "UPDATE tags SET tag_name=? WHERE tag_name=?",
+                    (new_name, old_name))
+        except Exception:
+            pass
+        try:
+            self.cursor.execute(
+                "SELECT id FROM javdb_tags WHERE tag_name=?", (old_name,))
+            old_row = self.cursor.fetchone()
+            if old_row:
+                old_id = old_row[0]
+                self.cursor.execute(
+                    "SELECT id FROM javdb_tags WHERE tag_name=?", (new_name,))
+                new_row = self.cursor.fetchone()
+                if new_row:
+                    new_id = new_row[0]
+                    try:
+                        self.cursor.execute(
+                            "UPDATE OR IGNORE javdb_info_tags SET tag_id=? WHERE tag_id=?",
+                            (new_id, old_id))
+                    except Exception:
+                        pass
+                    self.cursor.execute(
+                        "DELETE FROM javdb_info_tags WHERE tag_id=?", (old_id,))
+                    self.cursor.execute(
+                        "DELETE FROM javdb_tags WHERE id=?", (old_id,))
+                else:
+                    self.cursor.execute(
+                        "UPDATE javdb_tags SET tag_name=? WHERE id=?",
+                        (new_name, old_id))
+        except Exception:
+            pass
         self.conn.commit()
 
     def delete_tag(self, name):
-        """删除标签。"""
+        """删除标签（同步 tags 与 javdb_tags 及其关联）。"""
         self.cursor.execute("DELETE FROM tags WHERE tag_name=?", (name,))
+        try:
+            self.cursor.execute(
+                "SELECT id FROM javdb_tags WHERE tag_name=?", (name,))
+            row = self.cursor.fetchone()
+            if row:
+                tid = row[0]
+                self.cursor.execute(
+                    "DELETE FROM javdb_info_tags WHERE tag_id=?", (tid,))
+                self.cursor.execute("DELETE FROM javdb_tags WHERE id=?", (tid,))
+        except Exception:
+            pass
         self.conn.commit()
 
     # ---- 演员查询 ----

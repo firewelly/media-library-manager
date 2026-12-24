@@ -14,7 +14,7 @@ import sqlite3
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStatusBar,
     QSplitter, QScrollArea, QMenu, QMessageBox, QPushButton, QLineEdit,
-    QApplication, QComboBox, QStackedWidget,
+    QApplication, QComboBox, QStackedWidget, QFrame,
 )
 from PySide6.QtCore import Qt, Signal, QPoint, QThread
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QPixmap
@@ -271,10 +271,11 @@ class MainWindow(QMainWindow):
 
         main_lay.addWidget(topbar)
 
-        # -- 内容区（列表 + 右详情）--
-        content = QSplitter(Qt.Horizontal)
+        # -- 内容区（上方列表 + 下方详情，垂直分割可拖动）--
+        content = QSplitter(Qt.Vertical)
         content.setHandleWidth(1)
         content.setContentsMargins(0, 0, 0, 0)
+        content.setChildrenCollapsible(False)
 
         # 列表区（视图堆叠 + 翻页栏，垂直）
         list_area = QWidget()
@@ -334,17 +335,22 @@ class MainWindow(QMainWindow):
         pbl.addWidget(self.btn_last)
         list_lay.addWidget(page_bar)
 
+        list_area.setMinimumHeight(180)
         content.addWidget(list_area)
 
-        # 右详情面板（卡片式）
+        # 下方详情面板（卡片式，横向分列）
         self.detail_panel = self._build_detail_panel()
-        detail_scroll = QScrollArea()
-        detail_scroll.setWidgetResizable(True)
-        detail_scroll.setFrameShape(QScrollArea.NoFrame)
-        detail_scroll.setWidget(self.detail_panel)
-        content.addWidget(detail_scroll)
+        self.detail_scroll = QScrollArea()
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.detail_scroll.setWidget(self.detail_panel)
+        self.detail_scroll.setMinimumHeight(180)
+        content.addWidget(self.detail_scroll)
 
-        content.setSizes([860, 380])
+        content.setStretchFactor(0, 3)
+        content.setStretchFactor(1, 2)
+        content.setSizes([520, 320])
+        self.content_splitter = content
         main_lay.addWidget(content, 1)
 
         # -- 状态栏 --
@@ -356,98 +362,297 @@ class MainWindow(QMainWindow):
         self.status_bar.addPermanentWidget(self.video_count_label)
 
     def _build_detail_panel(self):
-        """构建右侧详情卡片（对齐 ui_design .detail + v1 全部操作按钮）。"""
-        from pyside_v2.theme import current
+        """构建下方详情面板。
+
+        从左到右：
+        1) 两~三列可编辑 metadata（同一个垂直滚动区，一起上下滚动）：
+           - 基础列（常用字段在上：标题/星级/标签/演员/路径/描述…）
+           - JAVDB 列（有 JAVDB 信息时显示；无则为国产视频隐藏）
+           - 文件信息列（大小/时长/分辨率等）
+        2) 竖排操作按钮（播放 / 保存 / 更多）
+        3) 封面
+        """
         panel = QWidget()
         panel.setObjectName("detailPanel")
-        panel.setFixedWidth(Tokens.DETAIL_W)
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
+        panel.setMinimumHeight(160)
+        root_lay = QHBoxLayout(panel)
+        root_lay.setContentsMargins(16, 12, 16, 12)
+        root_lay.setSpacing(16)
 
-        # 封面
-        self.cover_label = QLabel()
-        self.cover_label.setObjectName("coverLabel")
-        self.cover_label.setFixedHeight(int(Tokens.DETAIL_W * Tokens.COVER_RATIO))
-        self.cover_label.setAlignment(Qt.AlignCenter)
-        self.cover_label.setText("封面")
-        lay.addWidget(self.cover_label)
+        # ---- 左侧：metadata 滚动区（多列作为一体上下滚动）----
+        self.detail_meta_scroll = QScrollArea()
+        self.detail_meta_scroll.setObjectName("detailMetaScroll")
+        self.detail_meta_scroll.setWidgetResizable(True)
+        self.detail_meta_scroll.setFrameShape(QFrame.NoFrame)
+        self.detail_meta_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.detail_meta_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
 
-        # 元数据区（可滚动）
-        body = QWidget()
-        body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(16, 16, 16, 16)
-        body_lay.setSpacing(6)
+        meta_widget = QWidget()
+        meta_widget.setObjectName("detailMetaBody")
+        meta_lay = QHBoxLayout(meta_widget)
+        meta_lay.setContentsMargins(0, 0, 8, 0)
+        meta_lay.setSpacing(18)
 
-        # 可编辑标题
-        from PySide6.QtWidgets import QGroupBox as _GB
+        def _row(label_text, widget, top_align=False, label_w=60):
+            row = QWidget()
+            row.setStyleSheet("background: transparent;")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(8)
+            lbl = QLabel(label_text)
+            lbl.setObjectName("detailFormLabel")
+            lbl.setFixedWidth(label_w)
+            lbl.setAlignment(Qt.AlignRight |
+                             (Qt.AlignTop if top_align else Qt.AlignVCenter))
+            rl.addWidget(lbl)
+            rl.addWidget(widget, 1)
+            return row
+
+        def _section(text):
+            lbl = QLabel(text)
+            lbl.setObjectName("detailSectionTitle")
+            lbl.setContentsMargins(0, 2, 0, 0)
+            return lbl
+
+        from PySide6.QtWidgets import QPlainTextEdit as _PTE
+
+        # ============ 列 1：基础信息（常用字段在上）============
+        self.meta_col_basic = QWidget()
+        self.meta_col_basic.setObjectName("detailMetaCol")
+        col1 = QVBoxLayout(self.meta_col_basic)
+        col1.setContentsMargins(0, 0, 0, 0)
+        col1.setSpacing(5)
+        col1.addWidget(_section("基础信息"))
+
         self.detail_title_edit = QLineEdit()
-        self.detail_title_edit.setPlaceholderText("标题（可编辑）")
-        self.detail_title_edit.setStyleSheet("font-size:15px; font-weight:600;")
-        body_lay.addWidget(self.detail_title_edit)
+        self.detail_title_edit.setObjectName("detailTitleEdit")
+        self.detail_title_edit.setPlaceholderText("标题")
+        col1.addWidget(_row("标题", self.detail_title_edit))
 
         self.detail_sub = QLabel("")
         self.detail_sub.setObjectName("detailSub")
-        body_lay.addWidget(self.detail_sub)
+        self.detail_sub.setContentsMargins(68, 0, 0, 0)
+        col1.addWidget(self.detail_sub)
 
-        # 星级（可点）
-        star_row = QHBoxLayout()
-        star_row.setSpacing(6)
-        star_row.addWidget(QLabel("星级"))
+        # 星级（点击即改）
+        star_row_w = QWidget()
+        star_row_w.setStyleSheet("background: transparent;")
+        star_row = QHBoxLayout(star_row_w)
+        star_row.setContentsMargins(0, 0, 0, 0)
+        star_row.setSpacing(8)
+        star_lbl = QLabel("星级")
+        star_lbl.setObjectName("detailFormLabel")
+        star_lbl.setFixedWidth(60)
+        star_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        star_row.addWidget(star_lbl)
         self.detail_stars_label = ClickableLabel("☆☆☆☆☆")
         self.detail_stars_label.setStyleSheet(
-            f"font-size:16px; color: {color_hex('star_on')};"
+            f"font-size: 16px; color: {color_hex('star_on')};"
         )
         self.detail_stars_label.setCursor(Qt.PointingHandCursor)
         self.detail_stars_label.setToolTip("点击设置星级（点同一星降级）")
         self.detail_stars_label.clicked.connect(self._detail_star_clicked)
         star_row.addWidget(self.detail_stars_label)
+        star_hint = QLabel("点击设置")
+        star_hint.setObjectName("detailHint")
+        star_row.addWidget(star_hint)
         star_row.addStretch()
-        body_lay.addLayout(star_row)
+        col1.addWidget(star_row_w)
 
-        # 标签（可编辑）
-        body_lay.addWidget(QLabel("标签"))
         self.detail_tags_edit = QLineEdit()
-        self.detail_tags_edit.setPlaceholderText("标签，逗号分隔（可编辑）")
-        body_lay.addWidget(self.detail_tags_edit)
+        self.detail_tags_edit.setPlaceholderText("标签，逗号分隔")
+        col1.addWidget(_row("标签", self.detail_tags_edit))
 
-        # 描述（可编辑）
-        body_lay.addWidget(QLabel("描述"))
-        from PySide6.QtWidgets import QPlainTextEdit as _PTE
+        # 演员：只读 + 可点击跳演员详情
+        actor_row_w = QWidget()
+        actor_row_w.setStyleSheet("background: transparent;")
+        actor_row = QHBoxLayout(actor_row_w)
+        actor_row.setContentsMargins(0, 0, 0, 0)
+        actor_row.setSpacing(8)
+        actor_lbl = QLabel("演员")
+        actor_lbl.setObjectName("detailFormLabel")
+        actor_lbl.setFixedWidth(60)
+        actor_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        actor_row.addWidget(actor_lbl)
+        self.actor_links_container = QWidget()
+        self.actor_links_container.setStyleSheet("background: transparent;")
+        self.actor_links_layout = QHBoxLayout(self.actor_links_container)
+        self.actor_links_layout.setContentsMargins(0, 0, 0, 0)
+        self.actor_links_layout.setSpacing(6)
+        self.actor_links_layout.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        actor_row.addWidget(self.actor_links_container, 1)
+        col1.addWidget(actor_row_w)
+
+        # 文件路径：只读可选可复制
+        path_w = QWidget()
+        path_w.setStyleSheet("background: transparent;")
+        path_lay = QHBoxLayout(path_w)
+        path_lay.setContentsMargins(0, 0, 0, 0)
+        path_lay.setSpacing(6)
+        self.detail_path_edit = QLineEdit()
+        self.detail_path_edit.setObjectName("detailValueMono")
+        self.detail_path_edit.setProperty("role", "readonly")
+        self.detail_path_edit.setReadOnly(True)
+        self.detail_path_edit.setPlaceholderText("文件路径")
+        self.detail_path_edit.setToolTip("只读：可选择后复制")
+        path_lay.addWidget(self.detail_path_edit, 1)
+        self.btn_copy_path = QPushButton("复制")
+        self.btn_copy_path.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_path.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.btn_copy_path.clicked.connect(self._copy_current_path)
+        path_lay.addWidget(self.btn_copy_path)
+        col1.addWidget(_row("路径", path_w))
+
         self.detail_desc_edit = _PTE()
-        self.detail_desc_edit.setPlaceholderText("描述（可编辑）")
-        self.detail_desc_edit.setFixedHeight(60)
-        body_lay.addWidget(self.detail_desc_edit)
+        self.detail_desc_edit.setPlaceholderText("描述…")
+        self.detail_desc_edit.setMinimumHeight(58)
+        self.detail_desc_edit.setMaximumHeight(110)
+        col1.addWidget(_row("描述", self.detail_desc_edit, top_align=True))
 
-        body_lay.addSpacing(4)
+        self.detail_year_edit = QLineEdit()
+        self.detail_year_edit.setPlaceholderText("年份（如 2024）")
+        col1.addWidget(_row("年份", self.detail_year_edit))
+        self.detail_genre_edit = QLineEdit()
+        self.detail_genre_edit.setPlaceholderText("分类 / 类型")
+        col1.addWidget(_row("分类", self.detail_genre_edit))
 
-        # kv 元数据（只读：演员/大小/时长/分辨率/路径等）
-        self.detail_kv_container = QVBoxLayout()
-        self.detail_kv_container.setSpacing(4)
-        body_lay.addLayout(self.detail_kv_container)
+        self.detail_created_edit = QLineEdit()
+        self.detail_created_edit.setObjectName("detailValueMono")
+        self.detail_created_edit.setPlaceholderText("YYYY-MM-DD HH:MM:SS")
+        col1.addWidget(_row("创建时间", self.detail_created_edit))
+        col1.addStretch()
 
-        body_lay.addStretch()
+        # ============ 列 2：JAVDB 信息（无数据时整列隐藏）============
+        self.meta_col_javdb = QWidget()
+        self.meta_col_javdb.setObjectName("detailMetaCol")
+        col2 = QVBoxLayout(self.meta_col_javdb)
+        col2.setContentsMargins(0, 0, 0, 0)
+        col2.setSpacing(5)
+        col2.addWidget(_section("JAVDB 信息"))
 
-        # 操作按钮组：主操作（播放/保存）+ 更多菜单（星级/标签/JAVDB/封面/目录/删除）
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
+        self.detail_code_edit = QLineEdit()
+        self.detail_code_edit.setPlaceholderText("番号，如 ABC-123")
+        col2.addWidget(_row("番号", self.detail_code_edit))
+        self.detail_javdb_title_edit = QLineEdit()
+        self.detail_javdb_title_edit.setPlaceholderText("JAVDB 标题")
+        col2.addWidget(_row("JAVDB标题", self.detail_javdb_title_edit))
+        self.detail_javdb_tags_edit = QLineEdit()
+        self.detail_javdb_tags_edit.setPlaceholderText("JAVDB 标签，逗号分隔")
+        col2.addWidget(_row("JAVDB标签", self.detail_javdb_tags_edit))
+        self.detail_score_edit = QLineEdit()
+        self.detail_score_edit.setPlaceholderText("如 4.5")
+        col2.addWidget(_row("JAVDB评分", self.detail_score_edit))
+        self.detail_release_date_edit = QLineEdit()
+        self.detail_release_date_edit.setPlaceholderText("YYYY-MM-DD")
+        col2.addWidget(_row("发行日期", self.detail_release_date_edit))
+        self.detail_studio_edit = QLineEdit()
+        self.detail_studio_edit.setPlaceholderText("厂商 / 片商")
+        col2.addWidget(_row("厂商", self.detail_studio_edit))
+        self.detail_series_edit = QLineEdit()
+        self.detail_series_edit.setPlaceholderText("系列")
+        col2.addWidget(_row("系列", self.detail_series_edit))
+
+        mag_head = QWidget()
+        mag_head.setStyleSheet("background: transparent;")
+        mhl = QHBoxLayout(mag_head)
+        mhl.setContentsMargins(0, 2, 0, 0)
+        mhl.setSpacing(8)
+        mag_lbl = QLabel("磁力链接")
+        mag_lbl.setObjectName("detailFormLabel")
+        mag_lbl.setFixedWidth(60)
+        mag_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        mhl.addWidget(mag_lbl)
+        self.btn_copy_magnets = QPushButton("复制全部")
+        self.btn_copy_magnets.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_magnets.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.btn_copy_magnets.clicked.connect(self._copy_magnets_from_editor)
+        mhl.addWidget(self.btn_copy_magnets)
+        mhl.addStretch()
+        col2.addWidget(mag_head)
+        self.detail_magnet_edit = _PTE()
+        self.detail_magnet_edit.setObjectName("detailValueMono")
+        self.detail_magnet_edit.setPlaceholderText("每行一条磁力链接（可编辑）")
+        self.detail_magnet_edit.setMinimumHeight(78)
+        self.detail_magnet_edit.setMaximumHeight(140)
+        self.detail_magnet_edit.textChanged.connect(self._update_magnet_copy_button)
+        col2.addWidget(self.detail_magnet_edit)
+        col2.addStretch()
+
+        # ============ 列 3：文件信息 ============
+        self.meta_col_misc = QWidget()
+        self.meta_col_misc.setObjectName("detailMetaCol")
+        col3 = QVBoxLayout(self.meta_col_misc)
+        col3.setContentsMargins(0, 0, 0, 0)
+        col3.setSpacing(5)
+        col3.addWidget(_section("文件信息"))
+
+        self.detail_file_size_edit = QLineEdit()
+        self.detail_file_size_edit.setObjectName("detailValueMono")
+        self.detail_file_size_edit.setPlaceholderText("例如 12.5 MB")
+        col3.addWidget(_row("大小", self.detail_file_size_edit))
+        self.detail_duration_edit = QLineEdit()
+        self.detail_duration_edit.setObjectName("detailValueMono")
+        self.detail_duration_edit.setPlaceholderText("例如 00:12:30")
+        col3.addWidget(_row("时长", self.detail_duration_edit))
+        self.detail_resolution_edit = QLineEdit()
+        self.detail_resolution_edit.setObjectName("detailValueMono")
+        self.detail_resolution_edit.setPlaceholderText("例如 1920x1080")
+        col3.addWidget(_row("分辨率", self.detail_resolution_edit))
+        col3.addSpacing(6)
+        self.btn_toggle_javdb = QPushButton("编辑 JAVDB 信息")
+        self.btn_toggle_javdb.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_javdb.setStyleSheet("font-size: 11px; padding: 3px 8px;")
+        self.btn_toggle_javdb.setToolTip("显示/隐藏 JAVDB 字段（国产视频默认隐藏）")
+        self.btn_toggle_javdb.clicked.connect(self._toggle_javdb_column)
+        col3.addWidget(self.btn_toggle_javdb)
+        col3.addStretch()
+
+        meta_lay.addWidget(self.meta_col_basic, 3)
+        meta_lay.addWidget(self.meta_col_javdb, 3)
+        meta_lay.addWidget(self.meta_col_misc, 2)
+        self.detail_meta_scroll.setWidget(meta_widget)
+        self.detail_meta_scroll.viewport().setAutoFillBackground(False)
+        meta_widget.setAutoFillBackground(False)
+        root_lay.addWidget(self.detail_meta_scroll, 1)
+
+        # ---- 中间：操作按钮竖排一列 ----
+        actions_col = QVBoxLayout()
+        actions_col.setContentsMargins(0, 0, 0, 0)
+        actions_col.setSpacing(8)
         self.btn_play = QPushButton("▶ 播放")
         self.btn_play.setProperty("role", "primary")
         self.btn_play.setCursor(Qt.PointingHandCursor)
+        self.btn_play.setFixedSize(96, 34)
         self.btn_play.clicked.connect(lambda: self._play_video(self._current_video_id))
         self.btn_save = QPushButton("💾 保存")
         self.btn_save.setProperty("role", "primary")
         self.btn_save.setCursor(Qt.PointingHandCursor)
+        self.btn_save.setFixedSize(96, 34)
         self.btn_save.clicked.connect(self._save_video_info)
         self.btn_more = QPushButton("⋯ 更多")
         self.btn_more.setCursor(Qt.PointingHandCursor)
+        self.btn_more.setFixedSize(96, 34)
         self.btn_more.clicked.connect(self._show_more_menu)
-        actions.addWidget(self.btn_play)
-        actions.addWidget(self.btn_save)
-        actions.addWidget(self.btn_more)
-        body_lay.addLayout(actions)
+        actions_col.addWidget(self.btn_play)
+        actions_col.addWidget(self.btn_save)
+        actions_col.addWidget(self.btn_more)
+        actions_col.addStretch()
+        root_lay.addLayout(actions_col)
 
-        lay.addWidget(body, 1)
+        # ---- 最右侧：封面 ----
+        cover_col = QVBoxLayout()
+        cover_col.setContentsMargins(0, 0, 0, 0)
+        cover_col.setSpacing(0)
+        self.cover_label = QLabel()
+        self.cover_label.setObjectName("coverLabel")
+        cover_w = 168
+        self.cover_label.setFixedSize(cover_w, int(cover_w / Tokens.COVER_RATIO))
+        self.cover_label.setAlignment(Qt.AlignCenter)
+        self.cover_label.setText("封面")
+        cover_col.addWidget(self.cover_label, 0, Qt.AlignTop | Qt.AlignHCenter)
+        cover_col.addStretch()
+        root_lay.addLayout(cover_col)
+
         return panel
 
     def _show_more_menu(self):
@@ -467,8 +672,15 @@ class MainWindow(QMainWindow):
     def _clear_layout(self, layout):
         while layout.count():
             item = layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = item.widget()
+            if w is not None:
+                # 立即隐藏/脱离父级，再 deleteLater：避免事件循环延迟删除期间留下残影
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+            elif item.layout() is not None:
+                # 嵌套布局也要递归清空，避免残留控件
+                self._clear_layout(item.layout())
 
     # ==================================================================
     # 菜单（Phase 1 - 对齐 v1 全部菜单项）
@@ -594,9 +806,12 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"已将 {ok}/{len(video_ids)} 个视频设置为{star_text}", 3000)
         # 刷新当前页（星级列会重绘）
         self.load_videos()
-        # 若当前详情是其中之一，刷新详情星级
+        # 若当前详情是其中之一，只更新星级显示（不重载整个表单，避免覆盖未保存编辑）
         if self._current_video_id in video_ids:
-            self.load_detail(self._current_video_id)
+            self._current_stars = rating
+            self.detail_stars_label.setText(
+                "★" * rating + "☆" * (5 - rating)
+            )
 
     def _play_current(self):
         if self._current_video_id is not None:
@@ -1010,17 +1225,24 @@ class MainWindow(QMainWindow):
             if r and r[0]:
                 ok, out = self.core.generate_thumbnail_for_video(r[0])
                 if ok and out:
-                    # 写入 thumbnail_data
+                    # 写入 thumbnail_data（读完临时文件即删）
                     with open(out, 'rb') as f:
                         data = f.read()
+                    try:
+                        os.unlink(out)
+                    except OSError:
+                        pass
                     self.core.cursor.execute(
-                        "UPDATE videos SET thumbnail_data=?, thumbnail_path=? WHERE id=?",
-                        (data, out, video_id)
+                        "UPDATE videos SET thumbnail_data=?, "
+                        "updated_at=datetime('now', 'localtime') WHERE id=?",
+                        (data, video_id)
                     )
                     self.core.conn.commit()
                     self.status_bar.showMessage("封面已刷新", 3000)
                     if self._current_video_id == video_id:
                         self._load_cover(video_id)
+                    if self.view_stack.currentIndex() == 1:
+                        self._load_cover_thumbnails()
                 else:
                     self.status_bar.showMessage(out or "生成失败", 3000)
         except Exception as e:
@@ -1030,39 +1252,8 @@ class MainWindow(QMainWindow):
         """批量生成封面（对齐 Tk batch_generate_thumbnails_from_context）。"""
         if not ids:
             return
-        reply = QMessageBox.question(
-            self, "确认批量生成封面",
-            f"确定要为 {len(ids)} 个视频生成封面吗？\n（仅在线文件可处理，可能较慢）",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-        )
-        if reply != QMessageBox.Yes:
-            return
-        ok_count = 0
-        for i, vid in enumerate(ids):
-            try:
-                self.core.cursor.execute("SELECT file_path FROM videos WHERE id=?", (vid,))
-                r = self.core.cursor.fetchone()
-                if not r or not r[0] or not os.path.exists(r[0]):
-                    continue
-                self.status_bar.showMessage(
-                    f"生成封面 {i+1}/{len(ids)}: {os.path.basename(r[0])}", 3000
-                )
-                QApplication.processEvents()
-                success, out = self.core.generate_thumbnail_for_video(r[0])
-                if success and out:
-                    with open(out, 'rb') as f:
-                        data = f.read()
-                    self.core.cursor.execute(
-                        "UPDATE videos SET thumbnail_data=?, thumbnail_path=? WHERE id=?",
-                        (data, out, vid)
-                    )
-                    self.core.conn.commit()
-                    ok_count += 1
-            except Exception:
-                pass
-        self.status_bar.showMessage(f"批量生成封面完成：{ok_count}/{len(ids)}", 5000)
-        if self._current_video_id in ids:
-            self._load_cover(self._current_video_id)
+        from pyside_v2.actions import batch_tasks
+        batch_tasks.batch_generate_thumbnails(self, video_ids=ids)
 
     def _update_metadata(self, ids):
         """更新元数据（单/批通用，对齐 Tk update_single_file_metadata）。
@@ -1440,16 +1631,16 @@ class MainWindow(QMainWindow):
         if not text:
             return
         kw = f"%{text}%"
-        # 子查询：title/file_name/tags/javdb_code LIKE + 演员名 LIKE + javdb_title LIKE
+        # 子查询：title/file_name/tags LIKE + javdb_code/javdb_title LIKE + 演员名 LIKE
+        # 注意：番号/标题在 javdb_info 表，videos 表没有 javdb_code 列
         conditions.append(
             "v.id IN ("
             "SELECT id FROM videos WHERE title LIKE ? OR file_name LIKE ? OR tags LIKE ? "
-            "OR javdb_code LIKE ? "
+            "UNION "
+            "SELECT video_id FROM javdb_info WHERE javdb_code LIKE ? OR javdb_title LIKE ? "
             "UNION "
             "SELECT va.video_id FROM video_actors va JOIN actors a ON va.actor_id=a.id "
-            "WHERE a.name LIKE ? "
-            "UNION "
-            "SELECT j.video_id FROM javdb_info j WHERE j.javdb_title LIKE ?"
+            "WHERE a.name LIKE ?"
             ")"
         )
         params.extend([kw, kw, kw, kw, kw, kw])
@@ -1488,14 +1679,14 @@ class MainWindow(QMainWindow):
             self.load_detail(video_id)
 
     def load_detail(self, video_id):
-        """填充右侧详情卡片（按 video_id 子查询完整信息 + 演员 + JAVDB + 磁力链接）。"""
+        """填充下方详情面板（多列可编辑 metadata + 封面）。"""
         try:
-            # 主信息 + JAVDB（扩展：studio, magnet_links）
             self.core.cursor.execute(
                 "SELECT v.title, v.file_name, v.file_size, v.duration, v.resolution, "
                 "v.file_created_time, v.file_path, v.source_folder, v.stars, v.tags, "
-                "v.year, v.genre, "
-                "j.javdb_code, j.javdb_title, j.score, j.release_date, j.studio, j.magnet_links "
+                "v.year, v.genre, v.description, "
+                "j.javdb_code, j.javdb_title, j.score, j.release_date, j.studio, j.series, "
+                "j.magnet_links "
                 "FROM videos v LEFT JOIN javdb_info j ON v.id = j.video_id "
                 "WHERE v.id = ?", (video_id,)
             )
@@ -1503,44 +1694,84 @@ class MainWindow(QMainWindow):
             if not row:
                 return
             (title, file_name, fsize, dur, res, fctime, fpath, sfolder,
-             stars, tags, vyear, vgenre,
-             jcode, jtitle, jscore, jrelease, jstudio, magnet_links) = row
+             stars, tags, vyear, vgenre, description,
+             jcode, jtitle, jscore, jrelease, jstudio, jseries, magnet_links) = row
 
-            # 演员（子查询，取列表，用于可点击链接）
+            # 演员
             self.core.cursor.execute(
                 "SELECT a.name FROM video_actors va JOIN actors a ON va.actor_id=a.id "
-                "WHERE va.video_id=?", (video_id,)
-            )
+                "WHERE va.video_id=?", (video_id,))
             actor_names = [r[0] for r in self.core.cursor.fetchall() if r[0]]
 
-            # JAVDB 标签（子查询）
-            javdb_tags = ""
-            if jcode:
-                self.core.cursor.execute(
-                    "SELECT GROUP_CONCAT(jt.tag_name, ', ') FROM javdb_info_tags jit "
-                    "JOIN javdb_tags jt ON jit.tag_id=jt.id "
-                    "JOIN javdb_info j ON jit.javdb_info_id=j.id "
-                    "WHERE j.video_id=?", (video_id,)
-                )
-                jt_row = self.core.cursor.fetchone()
-                javdb_tags = jt_row[0] if jt_row and jt_row[0] else ""
+            # JAVDB 标签
+            self.core.cursor.execute(
+                "SELECT GROUP_CONCAT(jt.tag_name, ', ') FROM javdb_info j "
+                "JOIN javdb_info_tags jit ON jit.javdb_info_id=j.id "
+                "JOIN javdb_tags jt ON jit.tag_id=jt.id "
+                "WHERE j.video_id=?", (video_id,))
+            jt_row = self.core.cursor.fetchone()
+            javdb_tags = jt_row[0] if jt_row and jt_row[0] else ""
 
-            # 查 description 字段
-            self.core.cursor.execute("SELECT description FROM videos WHERE id=?", (video_id,))
-            desc_row = self.core.cursor.fetchone()
-            description = desc_row[0] if desc_row and desc_row[0] else ""
+            self._detail_raw = {
+                "file_name": file_name, "file_size": fsize, "duration": dur,
+                "resolution": res, "file_created_time": fctime,
+                "file_path": fpath, "source_folder": sfolder,
+            }
 
-            # 可编辑字段
+            # ---- 列 1：基础信息 ----
             self.detail_title_edit.setText(title or "")
+            self._render_actor_links(actor_names)
             self.detail_tags_edit.setText(tags or "")
-            self.detail_desc_edit.setPlainText(description)
+            self.detail_year_edit.setText("" if vyear in (None, "") else str(vyear))
+            self.detail_genre_edit.setText(vgenre or "")
+            self.detail_desc_edit.setPlainText(description or "")
+            self.detail_path_edit.setText(fpath or "")
+            self.detail_path_edit.setToolTip(fpath or "只读：可选择后复制")
 
-            # 星级标签（可点）
+            # ---- 列 2：JAVDB 信息 ----
+            self.detail_code_edit.setText(jcode or "")
+            self.detail_javdb_title_edit.setText(jtitle or "")
+            self.detail_release_date_edit.setText(jrelease or "")
+            self.detail_score_edit.setText(
+                "" if jscore in (None, "") else str(jscore))
+            self.detail_studio_edit.setText(jstudio or "")
+            self.detail_series_edit.setText(jseries or "")
+            self.detail_javdb_tags_edit.setText(javdb_tags or "")
+            magnet_lines = self._parse_magnet_list(magnet_links)
+            magnet_text = "\n".join(magnet_lines)
+            self.detail_magnet_edit.blockSignals(True)
+            self.detail_magnet_edit.setPlainText(magnet_text)
+            self.detail_magnet_edit.blockSignals(False)
+            self._update_magnet_copy_button()
+            self.detail_javdb_tags_edit.setProperty("loaded_text", javdb_tags or "")
+            self._detail_raw["javdb_tags_text"] = javdb_tags or ""
+            self._detail_raw["magnet_text"] = magnet_text
+            self._detail_raw["magnet_links_raw"] = magnet_links
+
+            # JAVDB 列自适应：有数据才显示（国产非 JAV 视频收起整列）
+            has_javdb = any([jcode, jtitle, jscore, jrelease, jstudio, jseries,
+                             javdb_tags, magnet_lines])
+            self.meta_col_javdb.setVisible(has_javdb)
+            self.btn_toggle_javdb.setText("收起 JAVDB 信息" if has_javdb else "编辑 JAVDB 信息")
+            self.btn_toggle_javdb.setProperty("expanded", bool(has_javdb))
+
+            # ---- 列 3：文件信息 ----
+            size_text = self._fmt_size(fsize)
+            self.detail_file_size_edit.setText(size_text)
+            self.detail_file_size_edit.setProperty("loaded_text", size_text)
+            dur_text = self._fmt_duration(dur)
+            self.detail_duration_edit.setText(dur_text)
+            self.detail_duration_edit.setProperty("loaded_text", dur_text)
+            self.detail_resolution_edit.setText(res or "")
+            created_text = self._fmt_dt(fctime)
+            self.detail_created_edit.setText(created_text)
+            self.detail_created_edit.setProperty("loaded_text", created_text)
+
+            # 星级 / 副标题
             self._current_stars = stars or 0
             self.detail_stars_label.setText(
                 "★" * (stars or 0) + "☆" * (5 - (stars or 0))
             )
-
             sub_parts = []
             if jcode:
                 sub_parts.append(jcode)
@@ -1548,89 +1779,59 @@ class MainWindow(QMainWindow):
                 sub_parts.append(f"{jrelease} 发行")
             self.detail_sub.setText(" · ".join(sub_parts) if sub_parts else file_name or "")
 
-            # kv 元数据（只读）
-            self._clear_layout(self.detail_kv_container)
-            def _kv(k, v, mono=False):
-                row_w = QWidget(); row_w.setStyleSheet("background:transparent;")
-                rl = QHBoxLayout(row_w); rl.setContentsMargins(0,0,0,0); rl.setSpacing(0)
-                kl = QLabel(k); kl.setObjectName("detailKey"); kl.setFixedWidth(76)
-                vlbl = QLabel(str(v))
-                vlbl.setObjectName("detailValueMono" if mono else "detailValue")
-                vlbl.setWordWrap(not mono)
-                rl.addWidget(kl); rl.addWidget(vlbl, 1)
-                self.detail_kv_container.addWidget(row_w)
-                return vlbl
+            # 光标归零：长文本从开头显示（避免 setText 后停在末尾导致只看到尾部）
+            for le in (
+                self.detail_title_edit, self.detail_tags_edit, self.detail_year_edit,
+                self.detail_genre_edit, self.detail_path_edit, self.detail_code_edit,
+                self.detail_javdb_title_edit, self.detail_javdb_tags_edit,
+                self.detail_score_edit, self.detail_release_date_edit,
+                self.detail_studio_edit, self.detail_series_edit,
+                self.detail_file_size_edit, self.detail_duration_edit,
+                self.detail_resolution_edit, self.detail_created_edit,
+            ):
+                le.setCursorPosition(0)
+            self.detail_desc_edit.moveCursor(self.detail_desc_edit.textCursor().MoveOperation.Start)
+            self.detail_magnet_edit.moveCursor(self.detail_magnet_edit.textCursor().MoveOperation.Start)
 
-            import os
-            # 演员（可点击链接，多个）
-            self._render_actor_links(actor_names)
-            _kv("大小", self._fmt_size(fsize))
-            _kv("时长", self._fmt_duration(dur))
-            _kv("分辨率", res or "—")
-            _kv("创建时间", self._fmt_dt(fctime))
-            if vyear:
-                _kv("年份", vyear)
-            # JAVDB 信息独立字段
-            if jcode:
-                _kv("番号", jcode)
-            if jtitle:
-                _kv("JAVDB标题", jtitle)
-            if jrelease:
-                _kv("发行日期", jrelease)
-            if jscore:
-                _kv("JAVDB评分", str(jscore))
-            if jstudio:
-                _kv("厂商", jstudio)
-            if javdb_tags:
-                _kv("JAVDB标签", javdb_tags)
-            _kv("路径", fpath or "—", mono=True)
-
-            # 磁力链接
-            self._render_magnet_links(magnet_links)
-
-            # 封面缩略图（数据库里的 thumbnail_data BLOB）
             self._load_cover(video_id)
         except Exception as e:
             print(f"加载详情失败: {e}")
 
+    def _toggle_javdb_column(self):
+        """手动显示/收起 JAVDB 字段列（国产视频也可补填 JAVDB 信息）。"""
+        show = not self.meta_col_javdb.isVisible()
+        self.meta_col_javdb.setVisible(show)
+        self.btn_toggle_javdb.setText("收起 JAVDB 信息" if show else "编辑 JAVDB 信息")
+
     def _render_actor_links(self, actor_names):
-        """渲染演员为可点击链接（点击进演员详情）。"""
+        """渲染演员可点击链接（点击进演员详情；演员不可编辑）。"""
+        self._clear_layout(self.actor_links_layout)
         if not actor_names:
-            row_w = QWidget(); row_w.setStyleSheet("background:transparent;")
-            rl = QHBoxLayout(row_w); rl.setContentsMargins(0,0,0,0); rl.setSpacing(0)
-            kl = QLabel("演员"); kl.setObjectName("detailKey"); kl.setFixedWidth(76)
-            vlbl = QLabel("—"); vlbl.setObjectName("detailValue")
-            rl.addWidget(kl); rl.addWidget(vlbl, 1)
-            self.detail_kv_container.addWidget(row_w)
+            none_lbl = QLabel("—")
+            none_lbl.setObjectName("detailValue")
+            self.actor_links_layout.addWidget(none_lbl)
+            self.actor_links_layout.addStretch()
             return
-        row_w = QWidget(); row_w.setStyleSheet("background:transparent;")
-        rl = QHBoxLayout(row_w); rl.setContentsMargins(0,0,0,0); rl.setSpacing(0)
-        kl = QLabel("演员"); kl.setObjectName("detailKey"); kl.setFixedWidth(76)
-        rl.addWidget(kl)
-        links_w = QWidget(); links_w.setStyleSheet("background:transparent;")
-        links_lay = QHBoxLayout(links_w); links_lay.setContentsMargins(0,0,0,0); links_lay.setSpacing(6)
-        links_lay.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        links_w.setMinimumHeight(20)
-        # 限制最多显示 5 个演员链接（避免过长）
         shown = actor_names[:5]
         for i, name in enumerate(shown):
             link = ClickableLabel(name)
             link.setObjectName("actorLink")
             link.setStyleSheet(
-                f"color: {color_hex('accent')}; background:transparent; text-decoration: underline;"
+                f"color: {color_hex('accent')}; background: transparent; text-decoration: underline;"
             )
             link.setCursor(Qt.PointingHandCursor)
+            link.setToolTip("点击查看演员详情")
             link.clicked.connect(lambda n=name: self._open_actor_detail(n))
-            links_lay.addWidget(link)
+            self.actor_links_layout.addWidget(link)
             if i < len(shown) - 1:
-                sep = QLabel("·"); sep.setStyleSheet("color: palette(mid); background:transparent;")
-                links_lay.addWidget(sep)
+                sep = QLabel("·")
+                sep.setObjectName("detailHint")
+                self.actor_links_layout.addWidget(sep)
         if len(actor_names) > 5:
-            more = QLabel(f"等 {len(actor_names)} 人"); more.setStyleSheet("color: palette(mid); background:transparent;")
-            links_lay.addWidget(more)
-        links_lay.addStretch()
-        rl.addWidget(links_w, 1)
-        self.detail_kv_container.addWidget(row_w)
+            more = QLabel(f"等 {len(actor_names)} 人")
+            more.setObjectName("detailHint")
+            self.actor_links_layout.addWidget(more)
+        self.actor_links_layout.addStretch()
 
     def _open_actor_detail(self, actor_name):
         """从详情面板演员链接打开演员详情窗口。"""
@@ -1640,56 +1841,36 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.status_bar.showMessage(f"打开演员详情失败: {e}", 3000)
 
-    def _render_magnet_links(self, magnet_links_raw):
-        """渲染磁力链接区（带复制全部按钮）。"""
-        # 解析 magnet_links（数据库里可能是 JSON 数组或换行分隔文本）
-        import json
-        links = []
-        if magnet_links_raw:
-            try:
-                parsed = json.loads(magnet_links_raw)
-                if isinstance(parsed, list):
-                    links = [str(x) for x in parsed if x]
-                else:
-                    links = [str(parsed)]
-            except (json.JSONDecodeError, TypeError):
-                links = [l.strip() for l in str(magnet_links_raw).split('\n') if l.strip()]
+    @staticmethod
+    def _parse_magnet_list(raw):
+        """把 magnet_links 原始值（JSON 数组 / 换行文本）解析为列表。"""
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if x and str(x).strip()]
+            if parsed:
+                return [str(parsed).strip()]
+            return []
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return [ln.strip() for ln in str(raw).splitlines() if ln.strip()]
 
-        # 清空旧的磁力区
-        if hasattr(self, 'magnet_container'):
-            self._clear_layout(self.magnet_container)
+    def _update_magnet_copy_button(self):
+        lines = [ln.strip() for ln in
+                 self.detail_magnet_edit.toPlainText().splitlines() if ln.strip()]
+        if lines:
+            self.btn_copy_magnets.setEnabled(True)
+            self.btn_copy_magnets.setText(f"复制全部 ({len(lines)})")
         else:
-            self.magnet_container = QVBoxLayout()
-            self.magnet_container.setSpacing(2)
-            self.detail_kv_container.addLayout(self.magnet_container)
+            self.btn_copy_magnets.setEnabled(False)
+            self.btn_copy_magnets.setText("复制全部")
 
-        if not links:
-            return
-        # 标题行 + 复制全部按钮
-        header_w = QWidget(); header_w.setStyleSheet("background:transparent;")
-        hl = QHBoxLayout(header_w); hl.setContentsMargins(0,4,0,0); hl.setSpacing(4)
-        title_lbl = QLabel("磁力链接"); title_lbl.setObjectName("detailSectionTitle")
-        hl.addWidget(title_lbl)
-        hl.addStretch()
-        btn_copy_all = QPushButton(f"复制全部 ({len(links)})")
-        btn_copy_all.setCursor(Qt.PointingHandCursor)
-        btn_copy_all.setStyleSheet("font-size: 11px;")
-        btn_copy_all.clicked.connect(lambda: self._copy_magnet_all(links))
-        hl.addWidget(btn_copy_all)
-        self.magnet_container.addWidget(header_w)
-        # 每条链接
-        for lk in links[:20]:  # 最多 20 条，避免过长
-            row_w = QWidget(); row_w.setStyleSheet("background:transparent;")
-            rl = QHBoxLayout(row_w); rl.setContentsMargins(0,0,0,0); rl.setSpacing(4)
-            short = lk if len(lk) <= 50 else lk[:47] + "…"
-            lbl = QLabel(short); lbl.setObjectName("detailValueMono")
-            lbl.setToolTip(lk)
-            rl.addWidget(lbl, 1)
-            btn = QPushButton("复制"); btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet("font-size: 10px;")
-            btn.clicked.connect(lambda checked=False, x=lk: self._copy_text(x))
-            rl.addWidget(btn)
-            self.magnet_container.addWidget(row_w)
+    def _copy_magnets_from_editor(self):
+        lines = [ln.strip() for ln in
+                 self.detail_magnet_edit.toPlainText().splitlines() if ln.strip()]
+        if lines:
+            self._copy_magnet_all(lines)
 
     def _copy_magnet_all(self, links):
         QApplication.clipboard().setText("\n".join(links))
@@ -1731,23 +1912,200 @@ class MainWindow(QMainWindow):
             self.cover_label.setText("无封面")
 
     # ---- 详情面板操作按钮 ----
+    def _copy_current_path(self):
+        """复制当前视频的文件路径（路径字段只读）。"""
+        path = self.detail_path_edit.text().strip()
+        if path:
+            QApplication.clipboard().setText(path)
+            self.status_bar.showMessage("文件路径已复制", 2000)
+
     def _save_video_info(self):
-        """保存详情面板的标题/标签/描述编辑。"""
+        """保存详情面板的全部可编辑字段（基础信息 / 文件信息 / JAVDB / 标签 / 磁力）。"""
         if self._current_video_id is None:
             return
+        vid = self._current_video_id
+        raw = getattr(self, "_detail_raw", {}) or {}
         try:
             title = self.detail_title_edit.text().strip()
             tags = self.detail_tags_edit.text().strip()
             desc = self.detail_desc_edit.toPlainText().strip()
+            genre = self.detail_genre_edit.text().strip()
+            year_text = self.detail_year_edit.text().strip()
+            if year_text:
+                if not year_text.isdigit():
+                    raise ValueError("年份必须是数字")
+                year = int(year_text)
+            else:
+                year = None
+
+            # 文件信息：未编辑则保留原值（避免格式化精度损失/格式改写）
+            size_text = self.detail_file_size_edit.text().strip()
+            if size_text == self.detail_file_size_edit.property("loaded_text"):
+                file_size = raw.get("file_size")
+            elif not size_text or size_text in ("—", "-"):
+                file_size = None
+            else:
+                file_size = self._parse_size_text(size_text)
+
+            dur_text = self.detail_duration_edit.text().strip()
+            if dur_text == self.detail_duration_edit.property("loaded_text"):
+                duration = raw.get("duration")
+            elif not dur_text or dur_text in ("—", "-"):
+                duration = None
+            else:
+                duration = self._parse_duration_text(dur_text)
+
+            resolution = self.detail_resolution_edit.text().strip() or None
+            created_text = self.detail_created_edit.text().strip()
+            if created_text == self.detail_created_edit.property("loaded_text"):
+                fctime = raw.get("file_created_time")
+            else:
+                fctime = None if (not created_text or created_text == "—") else created_text
+
+            # 注意：路径 / 文件名 / 来源文件夹 / 演员 均不在本表单编辑范围内
             self.core.cursor.execute(
-                "UPDATE videos SET title=?, tags=?, description=?, updated_at=datetime('now', 'localtime') WHERE id=?",
-                (title, tags, desc, self._current_video_id)
-            )
+                "UPDATE videos SET title=?, tags=?, description=?, genre=?, year=?, "
+                "file_size=?, duration=?, resolution=?, file_created_time=?, stars=?, "
+                "updated_at=datetime('now', 'localtime') WHERE id=?",
+                (title, tags, desc, genre or None, year, file_size, duration,
+                 resolution, fctime, self._current_stars or 0, vid))
+
+            self._save_detail_javdb(vid)
+
             self.core.conn.commit()
-            self.status_bar.showMessage("已保存", 2000)
+            self.status_bar.showMessage("已保存", 2500)
             self.load_videos()
+            self.load_detail(vid)
         except Exception as e:
+            try:
+                self.core.conn.rollback()
+            except Exception:
+                pass
             self.show_error("保存失败", str(e))
+
+    @staticmethod
+    def _parse_size_text(text):
+        """解析 "12.5 MB" 这类大小文本为字节数。"""
+        import re
+        s = (text or "").strip().replace(",", "")
+        m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGTPE]?i?B?)?", s, re.I)
+        if not m:
+            raise ValueError("文件大小格式无效（示例：12.5 MB）")
+        val = float(m.group(1))
+        unit = (m.group(2) or "B").upper().replace("IB", "B")
+        mult = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3,
+                "TB": 1024 ** 4, "PB": 1024 ** 5}
+        if unit not in mult:
+            raise ValueError("文件大小单位无效（支持 B/KB/MB/GB/TB）")
+        return int(val * mult[unit])
+
+    @staticmethod
+    def _parse_duration_text(text):
+        """解析时长文本（HH:MM:SS / MM:SS / 秒数）为秒。"""
+        import re
+        s = (text or "").strip()
+        if ":" in s:
+            parts = s.split(":")
+            try:
+                nums = [int(float(p)) for p in parts]
+            except ValueError:
+                raise ValueError("时长格式无效（示例：00:12:30 或 750）")
+            if len(nums) == 2:
+                return nums[0] * 60 + nums[1]
+            if len(nums) == 3:
+                return nums[0] * 3600 + nums[1] * 60 + nums[2]
+            raise ValueError("时长格式无效（示例：00:12:30 或 750）")
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", s):
+            raise ValueError("时长格式无效（示例：00:12:30 或 750）")
+        return int(float(s))
+
+    @staticmethod
+    def _split_name_list(text):
+        """按中英文逗号/顿号/分号拆分名称列表并去重。"""
+        import re
+        names = []
+        seen = set()
+        for n in re.split(r"[,，、;；]", text or ""):
+            n = n.strip()
+            if n and n not in seen:
+                seen.add(n)
+                names.append(n)
+        return names
+
+    def _save_detail_javdb(self, video_id):
+        """同步 JAVDB 字段、JAVDB 标签与磁力链接。"""
+        cur = self.core.cursor
+        code = self.detail_code_edit.text().strip()
+        jtitle = self.detail_javdb_title_edit.text().strip()
+        release = self.detail_release_date_edit.text().strip()
+        score_text = self.detail_score_edit.text().strip()
+        studio = self.detail_studio_edit.text().strip()
+        series = self.detail_series_edit.text().strip()
+        tags_text = self.detail_javdb_tags_edit.text().strip()
+        magnet_text_in = self.detail_magnet_edit.toPlainText()
+        magnets = [ln.strip() for ln in magnet_text_in.splitlines() if ln.strip()]
+
+        score = None
+        if score_text:
+            try:
+                score = float(score_text)
+            except ValueError:
+                raise ValueError("JAVDB 评分必须是数字（如 4.5）")
+        # 未编辑时保留原始存储（避免 20 条磁链/含逗号标签被重写改写）
+        raw = getattr(self, "_detail_raw", {}) or {}
+        if magnet_text_in.strip() == (raw.get("magnet_text") or "").strip():
+            magnet_json = raw.get("magnet_links_raw")
+        else:
+            magnet_json = json.dumps(magnets, ensure_ascii=False) if magnets else None
+
+        cur.execute("SELECT id FROM javdb_info WHERE video_id=?", (video_id,))
+        row = cur.fetchone()
+        has_any = any([code, jtitle, release, score_text, studio, series,
+                       tags_text, magnets])
+        if row:
+            info_id = row[0]
+            cur.execute(
+                "UPDATE javdb_info SET javdb_code=?, javdb_title=?, release_date=?, "
+                "score=?, studio=?, series=?, magnet_links=?, "
+                "updated_at=datetime('now', 'localtime') WHERE video_id=?",
+                (code, jtitle, release, score, studio, series, magnet_json, video_id))
+        elif has_any:
+            cur.execute(
+                "INSERT INTO javdb_info (video_id, javdb_code, javdb_title, "
+                "release_date, score, studio, series, magnet_links) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (video_id, code, jtitle, release, score, studio, series,
+                 magnet_json))
+            info_id = cur.lastrowid
+        else:
+            return
+
+        # 同步 JAVDB 标签关系（未编辑时跳过，避免含逗号的原始标签名被拆分）
+        if tags_text == (self.detail_javdb_tags_edit.property("loaded_text") or ""):
+            return
+        tag_names = self._split_name_list(tags_text)
+        cur.execute(
+            "SELECT tag_id FROM javdb_info_tags WHERE javdb_info_id=?", (info_id,))
+        old_tag_ids = {r[0] for r in cur.fetchall()}
+        new_tag_ids = []
+        for tname in tag_names:
+            cur.execute("SELECT id FROM javdb_tags WHERE tag_name=?", (tname,))
+            r = cur.fetchone()
+            if r:
+                tid = r[0]
+            else:
+                cur.execute("INSERT INTO javdb_tags (tag_name) VALUES (?)", (tname,))
+                tid = cur.lastrowid
+            new_tag_ids.append(tid)
+        for old in old_tag_ids - set(new_tag_ids):
+            cur.execute(
+                "DELETE FROM javdb_info_tags WHERE javdb_info_id=? AND tag_id=?",
+                (info_id, old))
+        for tid in new_tag_ids:
+            if tid not in old_tag_ids:
+                cur.execute(
+                    "INSERT INTO javdb_info_tags (javdb_info_id, tag_id) VALUES (?, ?)",
+                    (info_id, tid))
 
     def _show_star_dialog(self):
         """弹出星级设置对话框。"""
@@ -1779,7 +2137,7 @@ class MainWindow(QMainWindow):
             if r >= 0:
                 self._set_stars([self._current_video_id], r)
 
-    def _detail_star_clicked(self, event):
+    def _detail_star_clicked(self, event=None):
         """点击详情星级标签：根据点击位置算星级。"""
         if self._current_video_id is None:
             return
@@ -1787,7 +2145,14 @@ class MainWindow(QMainWindow):
         char_w = lbl.fontMetrics().horizontalAdvance('★')
         if char_w <= 0:
             return
-        star = int(event.position().x() / char_w) + 1
+        pos = None
+        if event is not None and hasattr(event, "position"):
+            pos = event.position()
+        if pos is None:
+            pos = getattr(lbl, "_last_click_pos", None)
+        if pos is None:
+            return
+        star = int(pos.x() / char_w) + 1
         star = max(0, min(5, star))
         # 再点同一星降一级（0=清除）
         if star == getattr(self, '_current_stars', 0):
@@ -2018,16 +2383,16 @@ class MainWindow(QMainWindow):
         batch_tasks.batch_import_javdb(self)
 
     def on_remove_duplicates(self):
-        """去重复（原生，调 MaintenanceManager）。"""
+        """去重复（原生：按 MD5/文件哈希分组，保留每组一个，其余移入回收站并删记录）。"""
         from PySide6.QtWidgets import QMessageBox
         reply = QMessageBox.question(
-            self, "确认", "确定要查找并删除重复视频吗？\n（基于 MD5，重复文件移至回收站）",
+            self, "确认", "确定要查找并删除重复视频吗？\n（基于 MD5，保留每组一个，其余重复文件移至回收站并删除库记录）",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if reply != QMessageBox.Yes:
             return
         from pyside_v2.actions import batch_tasks
-        batch_tasks.smart_remove_duplicates(self)
+        batch_tasks.remove_duplicates(self)
 
     # 工具菜单
     def on_manage_tags(self):
@@ -2074,8 +2439,9 @@ class MainWindow(QMainWindow):
         batch_tasks.clean_actor_data(self)
 
     def on_reimport_metadata(self):
-        """重新导入元数据（调 AdvancedToolsManager，无 Tk 依赖）。"""
-        self._bridged_bg("reimport_incomplete_metadata", "重新导入元数据")
+        """重新导入元数据（原生 TaskRunnerDialog，复用 AdvancedToolsManager）。"""
+        from pyside_v2.actions import batch_tasks
+        batch_tasks.reimport_incomplete_metadata(self)
 
     def on_batch_generate_thumbnails(self):
         """批量生成封面（原生）。"""
@@ -2083,16 +2449,19 @@ class MainWindow(QMainWindow):
         batch_tasks.batch_generate_thumbnails(self)
 
     def on_batch_auto_tag_all(self):
-        """批量自动更新所有标签（调 AdvancedToolsManager，无 Tk 依赖）。"""
-        self._bridged_bg("batch_auto_tag_all", "批量自动标签")
+        """批量自动更新所有标签（原生 TaskRunnerDialog）。"""
+        from pyside_v2.actions import batch_tasks
+        batch_tasks.batch_auto_tag(self, no_tags_only=False)
 
     def on_batch_auto_tag_no_tags(self):
-        """批量标注没有标签的文件（调 AdvancedToolsManager，无 Tk 依赖）。"""
-        self._bridged_bg("batch_auto_tag_no_tags", "批量标注无标签文件")
+        """批量标注没有标签的文件（原生 TaskRunnerDialog）。"""
+        from pyside_v2.actions import batch_tasks
+        batch_tasks.batch_auto_tag(self, no_tags_only=True)
 
     def on_batch_clean_filenames(self):
-        """批量清理文件名（调 BatchOperationManager，无 Tk 依赖）。"""
-        self._bridged_bg("batch_clean_filenames", "批量清理文件名")
+        """批量清理文件名（原生 TaskRunnerDialog，当前筛选条件）。"""
+        from pyside_v2.actions import batch_tasks
+        batch_tasks.batch_clean_filenames(self)
 
     def on_fix_javdb_error_titles(self):
         """修正 JAVDB 错误信息（原生）。"""

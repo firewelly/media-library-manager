@@ -406,16 +406,22 @@ class DuplicateManager:
                     'videos': videos
                 })
 
-            # 查找文件哈希重复
-            hash_query = """
-                SELECT file_hash, COUNT(*) as count, GROUP_CONCAT(id) as video_ids
-                FROM videos
-                WHERE file_hash IS NOT NULL AND file_hash != ''
-                GROUP BY file_hash
-                HAVING COUNT(*) > 1
-            """
-
-            hash_results = self.db_manager.execute_query(hash_query)
+            # 查找文件哈希重复（老库可能没有 file_hash 列，先检查列再查询，避免报错日志）
+            hash_results = []
+            try:
+                self.db_manager.cursor.execute("PRAGMA table_info(videos)")
+                cols = {row[1] for row in self.db_manager.cursor.fetchall()}
+                if "file_hash" in cols:
+                    hash_query = """
+                        SELECT file_hash, COUNT(*) as count, GROUP_CONCAT(id) as video_ids
+                        FROM videos
+                        WHERE file_hash IS NOT NULL AND file_hash != ''
+                        GROUP BY file_hash
+                        HAVING COUNT(*) > 1
+                    """
+                    hash_results = self.db_manager.execute_query(hash_query)
+            except Exception:
+                hash_results = []
 
             for file_hash, count, video_ids_str in hash_results:
                 video_ids = [int(vid) for vid in video_ids_str.split(',') if vid]

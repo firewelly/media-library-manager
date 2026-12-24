@@ -109,10 +109,12 @@ def comprehensive_update(main_window):
         stats = fsu.run_fast_update(
             folders=folder_paths, enable_md5=True, dry_run=False,
             delete_missing=True, quiet=True, progress=fsu_progress,
+            db_path_override=getattr(core, 'db_path', None),
         )
-        added = sum(getattr(s, 'added', 0) for s in stats.values())
-        updated = sum(getattr(s, 'updated', 0) for s in stats.values())
-        removed = sum(getattr(s, 'removed', 0) for s in stats.values())
+        added = sum(getattr(s, 'new_count', 0) for s in stats.values())
+        updated = sum(getattr(s, 'updated_count', 0) + getattr(s, 'moved_count', 0)
+                      for s in stats.values())
+        removed = sum(getattr(s, 'deleted_count', 0) for s in stats.values())
         progress_cb(100, "完成")
         return f"综合更新完成：新增 {added}，更新 {updated}，删除 {removed}"
 
@@ -151,8 +153,11 @@ def sync_stars_to_filename(main_window):
         log_cb("查询有星级评分的视频…")
         # 用 source_folder LIKE 筛选在线文件夹下的视频 + stars>0
         # 只查需要的字段，避免取回全行
-        folder_conds = " OR ".join(["source_folder LIKE ?"] * len(online_folders))
-        folder_params = [f"{f}%{os.sep if not f.endswith(os.sep) else ''}" for f in online_folders]
+        folder_conds = " OR ".join(
+            ["(source_folder = ? OR source_folder LIKE ?)"] * len(online_folders))
+        folder_params = []
+        for f in online_folders:
+            folder_params.extend([f, f"{f.rstrip(os.sep)}{os.sep}%"])
 
         cur.execute(
             f"""SELECT v.id, v.file_path, v.file_name, v.stars,
@@ -191,8 +196,9 @@ def sync_stars_to_filename(main_window):
                 else:
                     required_bangs = max(0, stars - 1)  # stars-1 个叹号（1星=0, 2星=1...）
 
-                # 计算当前叹号数
-                name, ext = os.path.splitext(fname)
+                # 计算当前叹号数（用 file_path 的真实文件名，DB file_name 可能已剥掉 ! 前缀）
+                real_fname = os.path.basename(fpath)
+                name, ext = os.path.splitext(real_fname)
                 current_bangs = 0
                 clean_name = name
                 while clean_name.startswith('!'):
@@ -299,28 +305,103 @@ def batch_calculate_md5(main_window):
 
 
 # =====================================================================
-# 智能去重
+# 智能去重 / 去重复
 # =====================================================================
-def smart_remove_duplicates(main_window):
-    """智能去重（调 MaintenanceManager）。"""
+def _find_duplicate_groups(core):
+    """返回 [(type, hash, rows)]；按 md5_hash / file_hash 分组。
+
+    rows: (id, file_path, file_name, file_size, stars)
+    """
+    groups = []
+    seen_ids = set()
+    for col in ("md5_hash", "file_hash"):
+        try:
+            core.cursor.execute(
+                f"SELECT {col} FROM videos WHERE {col} IS NOT NULL AND {col} != '' "
+                f"GROUP BY {col} HAVING COUNT(*) > 1")
+            hashes = [r[0] for r in core.cursor.fetchall()]
+        except Exception:
+            # 老库可能没有 file_hash 列
+            continue
+        for h in hashes:
+            core.cursor.execute(
+                f"SELECT id, file_path, file_name, file_size, stars "
+                f"FROM videos WHERE {col} = ? ORDER BY id", (h,))
+            rows = core.cursor.fetchall()
+            if len(rows) < 2:
+                continue
+            # 避免同一组同时被 md5_hash 和 file_hash 重复计入
+            ids = tuple(r[0] for r in rows)
+            if any(i in seen_ids for i in ids):
+                continue
+            seen_ids.update(ids)
+            groups.append((col, h, rows))
+    return groups
+
+
+def _remove_duplicates_impl(main_window, keep_key, title):
+    """去重实现：每组保留 keep_key 最大的一条，其余移入回收站并删库记录。"""
     core = main_window.core
 
     def task(progress_cb, log_cb, cancel_cb):
-        progress_cb(50, "正在查找重复…")
-        log_cb("开始智能去重…")
-        try:
-            result = core.maintenance_manager.find_duplicates()
-            log_cb(f"找到 {len(result) if result else 0} 组重复")
-            # maintenance_manager 有 find_duplicates，去重逻辑较复杂
-            # 这里先报告，实际删除需用户确认（对齐 Tk）
-            progress_cb(100, "完成")
-            dup_count = len(result) if result else 0
-            return f"找到 {dup_count} 组重复文件（详见日志）"
-        except Exception as e:
-            return f"去重出错: {e}"
+        log_cb("开始查找重复文件…")
+        groups = _find_duplicate_groups(core)
+        if not groups:
+            log_cb("没有发现重复文件")
+            return "没有发现重复的视频"
+        total = sum(len(rows) - 1 for _, _, rows in groups)
+        log_cb(f"发现 {len(groups)} 组重复，共 {total} 个待删除")
+        removed = failed = done = 0
+        for _, _, rows in groups:
+            if cancel_cb():
+                break
+            keep = max(rows, key=keep_key)
+            keep_id = keep[0]
+            for row in rows:
+                if row[0] == keep_id:
+                    continue
+                if cancel_cb():
+                    break
+                vid, fpath, fname = row[0], row[1], row[2]
+                try:
+                    if fpath and os.path.exists(fpath):
+                        try:
+                            from send2trash import send2trash
+                            send2trash(fpath)
+                        except Exception:
+                            pass
+                    core.delete_video(vid)
+                    removed += 1
+                    log_cb(f"删除重复: {fname}")
+                except Exception as e:
+                    failed += 1
+                    log_cb(f"删除失败: {fname} - {e}")
+                done += 1
+                if done % 5 == 0 or done == total:
+                    progress_cb(int(done / max(total, 1) * 100),
+                                f"处理 {done}/{total}（已删 {removed}）")
+        core.conn.commit()
+        return f"去重完成：删除 {removed}，失败 {failed}（{len(groups)} 组重复）"
 
-    TaskRunnerDialog.run(main_window, "智能去重", task,
-                         on_done=main_window.load_videos)
+    TaskRunnerDialog.run(main_window, title, task, on_done=main_window.load_videos)
+
+
+def remove_duplicates(main_window):
+    """去重复：按 MD5/文件哈希分组，保留每组最大文件，其余移至回收站并删库记录。"""
+    _remove_duplicates_impl(
+        main_window,
+        keep_key=lambda r: (r[3] or 0, -(r[0] or 0)),
+        title="去重复",
+    )
+
+
+def smart_remove_duplicates(main_window):
+    """智能去重：保留每组星级最高/体积最大的一条，其余移至回收站并删库记录。"""
+    _remove_duplicates_impl(
+        main_window,
+        keep_key=lambda r: (r[4] or 0, r[3] or 0, -(r[0] or 0)),
+        title="智能去重",
+    )
 
 
 # =====================================================================
@@ -413,50 +494,197 @@ def full_database_reset(main_window):
 # =====================================================================
 # 批量生成封面
 # =====================================================================
-def batch_generate_thumbnails(main_window):
-    """批量生成封面（调 core.generate_thumbnail_for_video）。"""
+# 支持的视频扩展名（对齐 Tk 版过滤条件）
+SUPPORTED_THUMBNAIL_EXTS = {
+    '.mp4', '.avi', '.mkv', '.rmvb', '.mov', '.wmv', '.flv', '.webm',
+    '.m4v', '.ts', '.m2ts', '.mpg', '.mpeg', '.mts', '.3gp',
+}
+
+
+def _ask_thumbnail_mode(parent, count, scope_desc):
+    """询问封面生成模式（对齐 Tk 版 是/否/取消 三选一）。
+
+    返回：True=仅生成缺失封面 / False=重新生成所有封面 / None=取消。
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Question)
+    box.setWindowTitle("批量生成封面")
+    box.setText(
+        f"{scope_desc}：共 {count} 个视频\n\n"
+        "此操作将：\n"
+        "✓ 跳过 NAS 离线 / 文件不存在的视频\n"
+        "✓ 跳过不支持的视频格式\n"
+        "✓ 需要 FFmpeg 支持\n\n"
+        "是：仅生成缺失封面（跳过已有封面的视频）\n"
+        "否：重新生成所有封面（覆盖已有封面）\n"
+        "取消：取消操作"
+    )
+    btn_missing = box.addButton("是：仅生成缺失封面", QMessageBox.YesRole)
+    btn_all = box.addButton("否：重新生成全部封面", QMessageBox.NoRole)
+    btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
+    box.setDefaultButton(btn_missing)
+    box.setEscapeButton(btn_cancel)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked == btn_missing:
+        return True
+    if clicked == btn_all:
+        return False
+    return None
+
+
+def batch_generate_thumbnails(main_window, video_ids=None):
+    """批量生成封面（对齐 Tk 版本）。
+
+    - 工具菜单调用：video_ids=None，按当前筛选条件（搜索/侧栏/星级/仅在线）圈定范围
+    - 右键菜单调用：video_ids=选中视频 ID 列表
+    先弹三选一提示（仅缺失 / 全部重新生成 / 取消），再在 TaskRunnerDialog 中执行；
+    完成后刷新列表、当前详情封面和封面墙缩略图。
+    """
+    from PySide6.QtWidgets import QMessageBox
     core = main_window.core
 
+    ids = list(video_ids) if video_ids is not None else None
+    where_sql = ""
+    where_params = []
+
+    # 1. 固定目标范围（在弹窗之前取条件，避免弹窗期间筛选变化）
+    if ids is not None:
+        if not ids:
+            return
+        scope_desc = f"选中的 {len(ids)} 个视频"
+    else:
+        try:
+            _, where_clause, _, params, *_ = main_window._build_query()
+        except Exception:
+            where_clause, params = "", []
+        where_sql = where_clause or ""
+        where_params = list(params or [])
+        scope_desc = "当前筛选条件下的视频"
+
+    # 2. 统计数量（用于提示文案）
+    try:
+        if ids is not None:
+            placeholders = ",".join("?" * len(ids))
+            core.cursor.execute(
+                f"SELECT COUNT(*) FROM videos WHERE id IN ({placeholders})", ids)
+        else:
+            core.cursor.execute(
+                f"SELECT COUNT(*) FROM videos v {where_sql}", where_params)
+        count = core.cursor.fetchone()[0]
+    except Exception:
+        count = len(ids) if ids is not None else 0
+
+    if count == 0:
+        QMessageBox.information(main_window, "批量生成封面", "当前范围内没有视频")
+        return
+
+    missing_only = _ask_thumbnail_mode(main_window, count, scope_desc)
+    if missing_only is None:
+        return
+
     def task(progress_cb, log_cb, cancel_cb):
-        scope_sql, scope_params = core.online_scope("videos")
+        # 3. 查询待处理视频
+        base_where = []
+        base_params = []
+        if ids is not None:
+            placeholders = ",".join("?" * len(ids))
+            base_where.append(f"v.id IN ({placeholders})")
+            base_params.extend(ids)
+        elif where_sql:
+            cond = where_sql[6:] if where_sql.lstrip().upper().startswith("WHERE ") else where_sql
+            base_where.append(cond)
+            base_params.extend(where_params)
+
+        if missing_only:
+            base_where.append(
+                "(v.thumbnail_data IS NULL OR v.thumbnail_data = '' OR length(v.thumbnail_data) = 0)")
+
+        where = f"WHERE {' AND '.join(base_where)}" if base_where else ""
+        log_cb("模式：" + ("仅生成缺失封面" if missing_only else "重新生成所有封面"))
+        log_cb("范围：" + scope_desc)
         core.cursor.execute(
-            f"SELECT id, file_path FROM videos WHERE {scope_sql} AND thumbnail_data IS NULL",
-            scope_params
-        )
+            f"SELECT v.id, v.file_path, v.file_name FROM videos v {where} "
+            "ORDER BY v.file_name", base_params)
         videos = core.cursor.fetchall()
         total = len(videos)
-        log_cb(f"共 {total} 个视频需要生成封面")
+        log_cb(f"共找到 {total} 个视频需要处理")
         if total == 0:
-            return "所有视频已有封面"
-        ok = fail = 0
-        for i, (vid, fpath) in enumerate(videos):
+            return "没有找到需要生成封面的视频"
+
+        ok = fail = skipped = 0
+        for i, (vid, fpath, fname) in enumerate(videos):
             if cancel_cb():
+                log_cb("用户取消")
                 break
+            fname = fname or (os.path.basename(fpath) if fpath else str(vid))
             try:
+                if not fpath or not os.path.exists(fpath):
+                    skipped += 1
+                    log_cb(f"跳过（文件不存在）: {fname}")
+                    continue
+                ext = os.path.splitext(fpath)[1].lower()
+                if ext not in SUPPORTED_THUMBNAIL_EXTS:
+                    skipped += 1
+                    log_cb(f"跳过（不支持格式）: {fname}")
+                    continue
+
                 success, out = core.generate_thumbnail_for_video(fpath)
                 if success and out:
                     with open(out, 'rb') as f:
                         data = f.read()
+                    # 临时文件读完即删（缩略图已存入 DB）
+                    try:
+                        os.unlink(out)
+                    except OSError:
+                        pass
                     core.cursor.execute(
-                        "UPDATE videos SET thumbnail_data=?, thumbnail_path=? WHERE id=?",
-                        (data, out, vid))
+                        "UPDATE videos SET thumbnail_data=?, "
+                        "updated_at=datetime('now', 'localtime') WHERE id=?",
+                        (data, vid))
                     ok += 1
+                    log_cb(f"成功: {fname}")
                 else:
                     fail += 1
-                if (i + 1) % 10 == 0 or i == total - 1:
-                    pct = int((i + 1) / total * 100)
-                    progress_cb(pct, f"生成 {i+1}/{total}（成功 {ok}）")
-                    core.conn.commit()
-                    # 日志降频：每 50 条记一次进度
-                    if (i + 1) % 50 == 0:
-                        log_cb(f"  [{i+1}/{total}] 已生成 {ok} 个，失败 {fail}")
-            except Exception:
-                fail += 1
-        core.conn.commit()
-        return f"封面生成完成：成功 {ok}，失败 {fail}（共 {total}）"
+                    log_cb(f"失败: {fname} - {out}")
 
-    TaskRunnerDialog.run(main_window, "批量生成封面", task,
-                         on_done=main_window.load_videos)
+            except Exception as e:
+                fail += 1
+                log_cb(f"失败: {fname} - {e}")
+
+            if (i + 1) % 5 == 0 or i == total - 1:
+                pct = int((i + 1) / total * 100)
+                progress_cb(
+                    pct, f"处理 {i+1}/{total}（成功 {ok}，失败 {fail}，跳过 {skipped}）")
+                core.conn.commit()
+
+        core.conn.commit()
+        if cancel_cb():
+            return f"已取消：成功 {ok}，失败 {fail}，跳过 {skipped}（共 {total}）"
+        return f"封面生成完成：成功 {ok}，失败 {fail}，跳过 {skipped}（共 {total}）"
+
+    def on_done():
+        # 刷新列表 + 当前详情（封面）+ 封面墙缩略图
+        try:
+            main_window.load_videos()
+        except Exception:
+            pass
+        cur_vid = getattr(main_window, '_current_video_id', None)
+        if cur_vid is not None:
+            try:
+                main_window.load_detail(cur_vid)
+            except Exception:
+                pass
+        try:
+            if (hasattr(main_window, 'view_stack')
+                    and main_window.view_stack.currentIndex() == 1):
+                main_window._load_cover_thumbnails()
+        except Exception:
+            pass
+
+    TaskRunnerDialog.run(main_window, "批量生成封面", task, on_done=on_done)
 
 
 # =====================================================================
@@ -583,3 +811,226 @@ def batch_import_javdb(main_window):
 
     TaskRunnerDialog.run(main_window, "批量导入 JAVDB 信息", task,
                          on_done=main_window.load_videos)
+
+
+# =====================================================================
+# 批量清理文件名（当前筛选条件）
+# =====================================================================
+def batch_clean_filenames(main_window):
+    """批量清理当前筛选条件下视频的文件名（对齐 Tk 批量清理文件名(当前筛选)）。"""
+    from PySide6.QtWidgets import QMessageBox
+    core = main_window.core
+
+    # 固定当前筛选条件
+    try:
+        _, where_clause, _, params, *_ = main_window._build_query()
+    except Exception:
+        where_clause, params = "", []
+    where_clause = where_clause or ""
+    params = list(params or [])
+    try:
+        core.cursor.execute(f"SELECT COUNT(*) FROM videos v {where_clause}", params)
+        count = core.cursor.fetchone()[0]
+    except Exception:
+        count = 0
+    if count == 0:
+        QMessageBox.information(main_window, "批量清理文件名", "当前筛选条件下没有视频")
+        return
+
+    reply = QMessageBox.question(
+        main_window, "确认清理",
+        f"确定要清理当前筛选条件下 {count} 个视频的文件名吗？\n（将同时更新文件名和标题）",
+        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+    if reply != QMessageBox.Yes:
+        return
+
+    def task(progress_cb, log_cb, cancel_cb):
+        log_cb(f"模式：清理当前筛选条件下的文件名（共 {count} 个）")
+        core.cursor.execute(
+            f"SELECT v.id, v.file_name FROM videos v {where_clause} ORDER BY v.id", params)
+        videos = core.cursor.fetchall()
+        total = len(videos)
+        ok = fail = 0
+        for i, (vid, fname) in enumerate(videos):
+            if cancel_cb():
+                log_cb("用户取消")
+                break
+            try:
+                success, msg = core.clean_filename_for_video(vid)
+                if success:
+                    ok += 1
+                    log_cb(f"成功: {fname} - {msg}")
+                else:
+                    fail += 1
+                    log_cb(f"失败: {fname} - {msg}")
+            except Exception as e:
+                fail += 1
+                log_cb(f"失败: {fname} - {e}")
+            if (i + 1) % 5 == 0 or i == total - 1:
+                progress_cb(int((i + 1) / max(total, 1) * 100),
+                            f"处理 {i+1}/{total}（成功 {ok}，失败 {fail}）")
+                core.conn.commit()
+        core.conn.commit()
+        if cancel_cb():
+            return f"已取消：成功 {ok}，失败 {fail}（共 {total}）"
+        return f"文件名清理完成：成功 {ok}，失败 {fail}（共 {total}）"
+
+    def on_done():
+        try:
+            main_window.load_videos()
+        except Exception:
+            pass
+        cur_vid = getattr(main_window, '_current_video_id', None)
+        if cur_vid is not None:
+            try:
+                main_window.load_detail(cur_vid)
+            except Exception:
+                pass
+
+    TaskRunnerDialog.run(main_window, "批量清理文件名", task, on_done=on_done)
+
+
+# =====================================================================
+# 重新导入元数据（原生实现）
+# =====================================================================
+def reimport_incomplete_metadata(main_window):
+    """重新导入元数据不完整的视频（补全 duration/resolution/file_created_time/source_folder）。"""
+    core = main_window.core
+
+    def task(progress_cb, log_cb, cancel_cb):
+        from datetime import datetime as _dt
+        core.cursor.execute("""
+            SELECT id, file_path, file_name, duration, resolution,
+                   file_created_time, source_folder
+            FROM videos
+            WHERE (duration IS NULL OR duration = 0)
+               OR (resolution IS NULL OR resolution = '')
+               OR (file_created_time IS NULL)
+               OR (source_folder IS NULL OR source_folder = '')
+            ORDER BY id""")
+        rows = core.cursor.fetchall()
+        total = len(rows)
+        if total == 0:
+            return "所有视频的元数据都已完整，无需重新导入"
+        log_cb(f"共找到 {total} 个元数据不完整的视频")
+        updated = failed = skipped = 0
+        for i, (vid, fpath, fname, dur, res, fct, sfolder) in enumerate(rows):
+            if cancel_cb():
+                log_cb("用户取消")
+                break
+            try:
+                if not fpath or not os.path.exists(fpath):
+                    skipped += 1
+                    log_cb(f"跳过（文件不存在）: {fname or vid}")
+                    continue
+                new_dur, new_res = core.get_video_info(fpath)
+                new_fct = None
+                try:
+                    st = os.stat(fpath)
+                    new_fct = _dt.fromtimestamp(
+                        st.st_birthtime if hasattr(st, 'st_birthtime') else st.st_ctime
+                    ).strftime("%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    pass
+                new_sf = os.path.dirname(fpath)
+                fields, vals, changed = [], [], []
+                if (dur is None or dur == 0) and new_dur is not None:
+                    fields.append("duration=?")
+                    vals.append(new_dur)
+                    changed.append(f"时长={new_dur}")
+                if (res is None or res == '') and new_res:
+                    fields.append("resolution=?")
+                    vals.append(new_res)
+                    changed.append(f"分辨率={new_res}")
+                if fct is None and new_fct:
+                    fields.append("file_created_time=?")
+                    vals.append(new_fct)
+                    changed.append("创建时间")
+                if (sfolder is None or sfolder == '') and new_sf:
+                    fields.append("source_folder=?")
+                    vals.append(new_sf)
+                    changed.append("来源文件夹")
+                if fields:
+                    fields.append("updated_at=datetime('now', 'localtime')")
+                    vals.append(vid)
+                    core.cursor.execute(
+                        f"UPDATE videos SET {', '.join(fields)} WHERE id=?", vals)
+                    updated += 1
+                    log_cb(f"更新: {fname or vid} ({', '.join(changed)})")
+                else:
+                    skipped += 1
+            except Exception as e:
+                failed += 1
+                log_cb(f"失败: {fname or vid} - {e}")
+            if (i + 1) % 5 == 0 or i == total - 1:
+                progress_cb(int((i + 1) / total * 100),
+                            f"处理 {i+1}/{total}（更新 {updated}）")
+                core.conn.commit()
+        core.conn.commit()
+        if cancel_cb():
+            return f"已取消：更新 {updated}，跳过 {skipped}，失败 {failed}（共 {total}）"
+        return f"重新导入元数据完成：更新 {updated}，跳过 {skipped}，失败 {failed}（共 {total}）"
+
+    TaskRunnerDialog.run(main_window, "重新导入元数据", task,
+                         on_done=main_window.load_videos)
+
+
+# =====================================================================
+# 批量自动标签（全量 / 仅无标签）
+# =====================================================================
+def batch_auto_tag(main_window, no_tags_only=False):
+    """批量自动标签（原生 TaskRunnerDialog，调用 core.auto_tag_video）。
+
+    no_tags_only=True：仅处理无标签/标记<无标签>的视频（对齐“批量标注没有标签的文件”）
+    no_tags_only=False：处理所有在线视频（对齐“批量自动更新所有标签”）
+    """
+    core = main_window.core
+    title = "批量标注无标签文件" if no_tags_only else "批量自动更新所有标签"
+
+    def task(progress_cb, log_cb, cancel_cb):
+        scope_sql, scope_params = core.online_scope("v")
+        cond = scope_sql
+        params = list(scope_params)
+        if no_tags_only:
+            cond += (" AND (v.tags IS NULL OR v.tags = '' OR v.tags = '[]' "
+                     "OR v.tags = '<无标签>')")
+        core.cursor.execute(
+            f"SELECT v.id, v.file_path, v.file_name FROM videos v "
+            f"WHERE {cond} ORDER BY v.id", params)
+        videos = core.cursor.fetchall()
+        total = len(videos)
+        log_cb(f"模型：{'仅无标签视频' if no_tags_only else '全部在线视频'}")
+        log_cb(f"共找到 {total} 个视频需要处理")
+        if total == 0:
+            return "没有找到需要处理的视频"
+        ok = fail = 0
+        for i, (vid, fpath, fname) in enumerate(videos):
+            if cancel_cb():
+                log_cb("用户取消")
+                break
+            fname = fname or (os.path.basename(fpath) if fpath else str(vid))
+            if not fpath or not os.path.exists(fpath):
+                fail += 1
+                log_cb(f"跳过（文件不存在）: {fname}")
+                continue
+            try:
+                success, msg = core.auto_tag_video(fpath, use_retry=False)
+                if success:
+                    ok += 1
+                    log_cb(f"成功: {fname} - {msg}")
+                else:
+                    fail += 1
+                    log_cb(f"失败: {fname} - {msg}")
+            except Exception as e:
+                fail += 1
+                log_cb(f"失败: {fname} - {e}")
+            if (i + 1) % 5 == 0 or i == total - 1:
+                progress_cb(int((i + 1) / total * 100),
+                            f"处理 {i+1}/{total}（成功 {ok}，失败 {fail}）")
+                core.conn.commit()
+        core.conn.commit()
+        if cancel_cb():
+            return f"已取消：成功 {ok}，失败 {fail}（共 {total}）"
+        return f"自动标签完成：成功 {ok}，失败 {fail}（共 {total}）"
+
+    TaskRunnerDialog.run(main_window, title, task, on_done=main_window.load_videos)

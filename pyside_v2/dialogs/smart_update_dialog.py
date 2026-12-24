@@ -207,12 +207,14 @@ class SmartUpdateWorker(QThread):
                 delete_missing=self.options.get('delete_missing', True),
                 quiet=True,
                 progress=progress_cb,
+                db_path_override=getattr(self.core, 'db_path', None),
             )
-            # 汇总
-            added = sum(getattr(s, 'added', 0) for s in stats.values())
-            updated = sum(getattr(s, 'updated', 0) for s in stats.values())
-            skipped = sum(getattr(s, 'skipped', 0) for s in stats.values())
-            removed = sum(getattr(s, 'removed', 0) for s in stats.values())
+            # 汇总（FolderStats 真实字段：new/unchanged/updated/moved/deleted_count）
+            added = sum(getattr(s, 'new_count', 0) for s in stats.values())
+            updated = sum(getattr(s, 'updated_count', 0) + getattr(s, 'moved_count', 0)
+                          for s in stats.values())
+            skipped = sum(getattr(s, 'unchanged_count', 0) for s in stats.values())
+            removed = sum(getattr(s, 'deleted_count', 0) for s in stats.values())
             summary = (f"完成：新增 {added}，更新 {updated}，"
                        f"跳过 {skipped}，删除 {removed}（{total} 个文件夹）")
             self.progress_signal.emit(100, summary)

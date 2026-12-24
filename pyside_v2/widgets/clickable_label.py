@@ -18,8 +18,14 @@ class ClickableLabel(QLabel):
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
+        self._last_click_pos = None
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
+            # 记录点击位置：星级标签等需要按横向位置计算点击的是第几颗星
+            try:
+                self._last_click_pos = event.position()
+            except Exception:
+                self._last_click_pos = None
             self.clicked.emit()
         super().mousePressEvent(event)

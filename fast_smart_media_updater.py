@@ -46,8 +46,8 @@ def db_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), DB_NAME)
 
 
-def connect_db() -> sqlite3.Connection:
-    path = db_path()
+def connect_db(path: Optional[str] = None) -> sqlite3.Connection:
+    path = path or db_path()
     if not os.path.exists(path):
         print(f"❌ 数据库文件不存在: {path}")
         sys.exit(1)
@@ -524,8 +524,9 @@ def run_fast_update(
     quiet: bool = False,
     progress: Optional[Callable[[str], None]] = None,
     ask_md5_missing: Optional[Callable[[str], bool]] = None,
+    db_path_override: Optional[str] = None,
 ) -> Dict[str, FolderStats]:
-    conn = connect_db()
+    conn = connect_db(db_path_override)
     # 去重并过滤不存在的路径
     target_folders = [os.path.abspath(f) for f in folders if isinstance(f, str) and f.strip() and os.path.exists(f)]
     seen: Set[str] = set()

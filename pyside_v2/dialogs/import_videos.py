@@ -178,13 +178,14 @@ class ImportVideosDialog(QDialog):
         except Exception:
             folders = []
         self.target_combo.clear()
-        self.target_combo.addItems(folders)
+        for folder in folders:
+            self.target_combo.addItem(folder, folder)
 
     def _browse_target(self):
         folder = QFileDialog.getExistingDirectory(self, "选择目标文件夹")
         if folder:
             if self.target_combo.findData(folder) < 0:
-                self.target_combo.addItem(folder)
+                self.target_combo.addItem(folder, folder)
             self.target_combo.setCurrentText(folder)
 
     # ---- 日志 ----
